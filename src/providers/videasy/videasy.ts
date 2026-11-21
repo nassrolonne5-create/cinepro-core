@@ -3,11 +3,13 @@ import type {
     ProviderCapabilities,
     ProviderMediaObject,
     ProviderResult,
-    Source
+    Source,
+    Subtitle
 } from '@omss/framework';
-import { trendimovies } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
+    resolveCinejoyNative,
+    resolveVidlinkNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -17,7 +19,7 @@ export class VideasyProvider extends BaseProvider {
     readonly id = 'videasy';
     readonly name = 'Videasy';
     readonly enabled = true;
-    readonly BASE_URL = 'https://player.videasy.to';
+    readonly BASE_URL = 'https://player.videasy.net';
     readonly HEADERS = {};
 
     readonly capabilities: ProviderCapabilities = {
@@ -28,7 +30,7 @@ export class VideasyProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -37,21 +39,28 @@ export class VideasyProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const { season, episode } = getMediaSeasonEpisode(media);
+        getMediaSeasonEpisode(media);
 
-        const [riveSettled, v2Settled, trendiSettled] = await Promise.allSettled([
-            resolveRiveStreamClean(
+        const [cjSettled, vlSettled, v2Settled, riveSettled] = await Promise.allSettled([
+            resolveCinejoyNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3200
+                4200
+            ),
+            resolveVidlinkNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2800
             ),
             resolveVidnestV2(
                 media,
@@ -59,45 +68,31 @@ export class VideasyProvider extends BaseProvider {
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Neon HD', path: 'flixhq' },
-                    { name: 'Cypher Cloud', path: 'nextgencloudfabric' }
+                    { name: 'Neon Lamda', path: 'ophim' },
+                    { name: 'Cypher MP4', path: 'moviesapi' }
                 ],
-                3200
+                2600
             ),
-            (async () => {
-                try {
-                    const downloads: any = await Promise.race([
-                        (trendimovies as any).getDownloads(media.tmdbId, media.type, season, episode),
-                        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2500))
-                    ]);
-                    if (Array.isArray(downloads) && downloads.length > 0) {
-                        return downloads
-                            .filter((l: any) => l?.url && l.active !== false)
-                            .map((l: any) => ({
-                                url: l.url,
-                                quality: l.quality || 'HD',
-                                type: l.url.includes('.m3u8') ? 'hls' : 'mp4',
-                                server: `Direct ${l.quality || 'HD'}`,
-                                audioTracks: [{ language: 'en', label: 'English' }],
-                                provider: {
-                                    name: `${this.name} (${l.quality || 'Direct'})`,
-                                    id: `${this.id}-${(l.quality || 'direct').toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                                }
-                            } as Source));
-                    }
-                } catch {}
-                return [] as Source[];
-            })()
+            resolveRiveStreamClean(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2600
+            )
         ]);
 
-        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-        const trendiSources = trendiSettled.status === 'fulfilled' ? trendiSettled.value : [];
+        const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : ([] as Source[]);
+        const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : ([] as Subtitle[]);
+        const vlSources = vlSettled.status === 'fulfilled' ? vlSettled.value.sources : ([] as Source[]);
+        const vlSubs = vlSettled.status === 'fulfilled' ? vlSettled.value.subtitles : ([] as Subtitle[]);
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
+        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : ([] as Source[]);
 
         return {
-            sources: mergeProviderSources(trendiSources, v2Sources, riveSources),
-            subtitles: v2Subs,
+            sources: mergeProviderSources(cjSources, vlSources, v2Sources, riveSources),
+            subtitles: [...cjSubs, ...vlSubs, ...v2Subs],
             diagnostics: []
         };
     }

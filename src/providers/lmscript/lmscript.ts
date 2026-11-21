@@ -9,6 +9,7 @@ import type {
 import { lmscript } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
+    isCleanEnglishStream,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -31,7 +32,7 @@ export class LmscriptProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -40,7 +41,7 @@ export class LmscriptProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -50,37 +51,37 @@ export class LmscriptProvider extends BaseProvider {
 
         const nativeTask = (async () => {
             const sources: Source[] = [];
-            if (media.type === 'movie') {
-                try {
-                    const data: any = await Promise.race([
-                        lmscript.fetchSources(media.tmdbId, 'movie', season, episode),
-                        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))
-                    ]);
-                    if (Array.isArray(data?.sources) && data.sources.length > 0) {
-                        const headers = data.headers || {};
-                        let idx = 0;
-                        for (const src of data.sources) {
-                            if (!src?.url) continue;
-                            idx++;
-                            const proxiedUrl = Object.keys(headers).length > 0
-                                ? this.createProxyUrl(src.url, headers)
-                                : src.url;
-                            const sLabel = src.server || `Server ${idx}`;
-                            sources.push({
-                                url: proxiedUrl,
-                                quality: src.quality || '1080p',
-                                type: getSourceType(src.url, src.isM3U8),
-                                server: sLabel,
-                                audioTracks: [{ language: 'en', label: 'English' }],
-                                provider: {
-                                    name: `${this.name} (${sLabel})`,
-                                    id: `${this.id}-${idx}`
-                                }
-                            });
-                        }
+            try {
+                const data: any = await Promise.race([
+                    lmscript.fetchSources(media.tmdbId, media.type, season, episode),
+                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3200))
+                ]);
+                if (Array.isArray(data?.sources) && data.sources.length > 0) {
+                    const headers = data.headers || {};
+                    const seen = new Set<string>();
+                    let idx = 0;
+                    for (const src of data.sources) {
+                        if (!src?.url || seen.has(src.url) || !isCleanEnglishStream(src.url, src.server, src.quality)) continue;
+                        seen.add(src.url);
+                        idx++;
+                        const proxiedUrl = Object.keys(headers).length > 0
+                            ? this.createProxyUrl(src.url, headers)
+                            : src.url;
+                        const sLabel = src.server || `AES Stream ${idx}`;
+                        sources.push({
+                            url: proxiedUrl,
+                            quality: src.quality || '1080p',
+                            type: getSourceType(src.url, src.isM3U8),
+                            server: sLabel,
+                            audioTracks: [{ language: 'en', label: 'English' }],
+                            provider: {
+                                name: `${this.name} (${sLabel})`,
+                                id: `${this.id}-${idx}`
+                            }
+                        });
                     }
-                } catch {}
-            }
+                }
+            } catch {}
             return sources;
         })();
 
@@ -90,10 +91,10 @@ export class LmscriptProvider extends BaseProvider {
             this.name,
             (u, h) => this.createProxyUrl(u, h),
             [
-                { name: 'Script HD', path: 'flixhq' },
-                { name: 'Script Cloud', path: 'nextgencloudfabric' }
+                { name: 'Script Lamda', path: 'ophim' },
+                { name: 'Script MP4', path: 'moviesapi' }
             ],
-            2800
+            2400
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const riveTask = resolveRiveStreamClean(
@@ -101,7 +102,7 @@ export class LmscriptProvider extends BaseProvider {
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            2800
+            2400
         ).catch(() => [] as Source[]);
 
         const [nativeSources, v2, riveSources] = await Promise.all([nativeTask, v2Task, riveTask]);

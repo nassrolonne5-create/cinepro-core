@@ -7,7 +7,8 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
-    resolveRiveStreamClean
+    resolveRiveStreamClean,
+    mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
 export class VidnestProvider extends BaseProvider {
@@ -25,7 +26,7 @@ export class VidnestProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -34,7 +35,7 @@ export class VidnestProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -42,31 +43,35 @@ export class VidnestProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        // 1. Native VidNest v2 with _n nonce signing & AES-256-GCM decryption
-        const v2 = await resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'Beta 4K', path: 'flixhq' },
-                { name: 'Zeta Cloud', path: 'nextgencloudfabric' }
-            ],
-            3500
-        );
-        if (v2.sources.length > 0) {
-            return { sources: v2.sources, subtitles: v2.subtitles, diagnostics: [] };
-        }
+        // Query all 4 verified HTTP 200/206 playable VidNest v2 backends in parallel
+        const [v2, riveSources] = await Promise.all([
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'Beta 4K', path: 'flixhq' },
+                    { name: 'Lamda HD', path: 'ophim' },
+                    { name: 'Prime HD', path: 'rpmvid' },
+                    { name: 'Direct MP4', path: 'moviesapi' }
+                ],
+                3200
+            ).catch(() => ({ sources: [], subtitles: [] })),
+            resolveRiveStreamClean(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2600
+            ).catch(() => [])
+        ]);
 
-        // 2. Fallback: Clean RiveStream
-        const riveSources = await resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3000
-        );
-        return { sources: riveSources, subtitles: [], diagnostics: [] };
+        return {
+            sources: mergeProviderSources(v2.sources, riveSources),
+            subtitles: v2.subtitles,
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

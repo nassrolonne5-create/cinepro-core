@@ -12,12 +12,9 @@ export function getProviderTier(providerId: string, providerName: string): Provi
 
     // Tier 2: Deep multi-hop scrapers that take longer or frequently hit Cloudflare
     if (
-        id.includes('vidnest') || name.includes('vidnest') ||
-        id.includes('vidup') || name.includes('vidup') ||
         id.includes('vidrift') || name.includes('vidrift') ||
-        id.includes('vidsrc') && !id.includes('vidsrcwin') ||
+        (id.includes('vidsrc') && !id.includes('vidsrcwin')) ||
         id.includes('talkshow') || name.includes('talkshow') ||
-        id.includes('mapple') || name.includes('mapple') ||
         id.includes('subtitles') || name.includes('subtitles')
     ) {
         return ProviderTier.TIER_2_DEEP;
@@ -460,11 +457,31 @@ export function setupThreePillarArchitecture(server: any) {
             }
         }
 
+        const countUniqueUpstreamHosts = (srcs: any[]): number => {
+            const hosts = new Set<string>();
+            for (const s of srcs || []) {
+                try {
+                    let target = String(s?.url || '');
+                    if (target.includes('/v1/proxy')) {
+                        const parsed = new URL(target, publicBaseUrl);
+                        const dataParam = parsed.searchParams.get('data');
+                        if (dataParam) {
+                            const decoded = JSON.parse(decodeURIComponent(dataParam));
+                            if (decoded?.url) target = decoded.url;
+                        }
+                    }
+                    const h = new URL(target).hostname.toLowerCase();
+                    if (h) hosts.add(h);
+                } catch {}
+            }
+            return hosts.size;
+        };
+
         const cacheKey = type === 'movie' ? `movie:${id}` : `tv:${id}:s${season}:e${episode}`;
 
-        // 1. CACHE CHECK: Instant response if already cached with rich server set (< 5ms)
+        // 1. CACHE CHECK: Instant response if already cached with rich, diverse server set (< 5ms)
         const cached = await sourceService.cache.get(cacheKey);
-        if (cached && Array.isArray(cached.sources) && cached.sources.length >= 40) {
+        if (cached && Array.isArray(cached.sources) && cached.sources.length >= 40 && countUniqueUpstreamHosts(cached.sources) >= 6) {
             console.log(`[ThreePillars] Cache HIT for ${cacheKey} (${cached.sources.length} sources)`);
             return cached;
         }
@@ -553,6 +570,20 @@ export function setupThreePillarArchitecture(server: any) {
                 };
             }
 
+            // Pre-warm metadata-dependent shared engines (e.g. CineJoy) now that title/year/imdbId are resolved
+            try {
+                const { prewarmSharedUpstreams } = await import('./utils/vidnestV2.js');
+                prewarmSharedUpstreams({
+                    tmdbId: id,
+                    type,
+                    season,
+                    episode,
+                    title: media?.title,
+                    year: media?.year || media?.releaseYear,
+                    imdbId: media?.imdbId
+                });
+            } catch {}
+
             const allProviders = sourceService.registry.getProviders()
                 .filter((p: any) => p.capabilities.supportedContentTypes.includes(type === 'movie' ? 'movies' : 'tv'))
                 .filter((p: any) => p.enabled);
@@ -569,8 +600,14 @@ export function setupThreePillarArchitecture(server: any) {
 
             // Prioritize fast single-flight and primary direct scrapers first
             tier1Providers.sort((a, b) => {
-                const prio = (id: string) => {
-                    if (id === 'watchflix' || id === 'animehub' || id === 'vidsrcwin' || id === 'vixsrc' || id === 'vidgod' || id === 'trendimovies' || id === 'embedsu') return 0;
+                const prio = (pid: string) => {
+                    const low = (pid || '').toLowerCase();
+                    if (
+                        low === 'vidlink' || low === 'vidrock' || low === 'purstream' ||
+                        low === 'lmscript' || low === 'icefy' || low === 'vidnest' ||
+                        low === 'watchflix' || low === 'cinecat' || low === 'vidfast' ||
+                        low === 'videasy' || low === 'vidup' || low === 'rivestream'
+                    ) return 0;
                     return 1;
                 };
                 return prio(a.id) - prio(b.id);
@@ -620,8 +657,9 @@ export function setupThreePillarArchitecture(server: any) {
             };
 
             const getProviderTimeout = (p: any, tier: ProviderTier) => {
-                if (p.id === 'watchflix' || p.id === 'streamx' || p.id === 'animehub' || p.id === 'vidfast' || p.id === 'cinecat') return 5500;
-                return tier === ProviderTier.TIER_1_INSTANT ? 4200 : 6000;
+                const low = (p.id || '').toLowerCase();
+                if (low === 'vidup' || low === 'mapple' || low === 'icefy' || low === 'watchflix' || low === 'cinecat' || low === 'vidfast' || low === 'streamx' || low === 'animehub') return 6000;
+                return tier === ProviderTier.TIER_1_INSTANT ? 5500 : 6500;
             };
 
             // Wrap provider execution to push into shared pool immediately upon resolution
@@ -639,14 +677,14 @@ export function setupThreePillarArchitecture(server: any) {
             const tier2Tasks = tier2Providers.map(p => makeTask(p, getProviderTimeout(p, ProviderTier.TIER_2_DEEP)));
 
             // Launch all Tier 1 & Tier 2 providers with high concurrency (backed by single-flight deduplication in vidnestV2)
-            const tier1Promise = runWithConcurrencyLimit(tier1Tasks, 24);
+            const tier1Promise = runWithConcurrencyLimit(tier1Tasks, 28);
             const tier2Promise = runWithConcurrencyLimit(tier2Tasks, 10);
 
-            // Fast delivery trigger: wait up to 4000ms OR until both tiers finish
+            // Fast delivery trigger: wait up to 4800ms OR until both tiers finish
             const fastDeliveryTimer = new Promise<void>((resolve) => {
                 setTimeout(() => {
                     resolve();
-                }, 4000);
+                }, 4800);
             });
 
             await Promise.race([Promise.allSettled([tier1Promise, tier2Promise]), fastDeliveryTimer]);
@@ -656,9 +694,11 @@ export function setupThreePillarArchitecture(server: any) {
             let initialResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
             initialResponse.sources = formatAndNamespaceSources(initialResponse.sources, publicBaseUrl);
 
-            // If we have >= 40 sources at 4.0s, deliver initial rich batch to the user and hydrate any stragglers in background
-            if (initialResponse.sources.length >= 40) {
-                console.log(`[ThreePillars] FAST DELIVERY SUCCESS! Delivering ${initialResponse.sources.length} servers in ~4.0s for ${cacheKey}`);
+            const uniqueHostCount = countUniqueUpstreamHosts(initialResponse.sources);
+
+            // Only cut off early when we have BOTH >= 40 sources AND >= 4 distinct upstream hosts (prevents clone-only cutoffs)
+            if (initialResponse.sources.length >= 40 && uniqueHostCount >= 4) {
+                console.log(`[ThreePillars] FAST DELIVERY SUCCESS! Delivering ${initialResponse.sources.length} servers across ${uniqueHostCount} distinct hosts in ~4.8s for ${cacheKey}`);
 
                 sourceService.storeResponseIdMapping(initialResponse.responseId, {
                     cacheKey,

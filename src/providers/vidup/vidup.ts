@@ -27,7 +27,7 @@ export class VidupProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 7500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -36,7 +36,7 @@ export class VidupProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 7500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -50,7 +50,7 @@ export class VidupProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3200
+                4800
             ),
             resolveVidnestV2(
                 media,
@@ -58,17 +58,17 @@ export class VidupProvider extends BaseProvider {
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Euro HD', path: 'flixhq' },
-                    { name: 'Zenith Cloud', path: 'nextgencloudfabric' }
+                    { name: 'Prime HD', path: 'rpmvid' },
+                    { name: 'Direct MP4', path: 'moviesapi' }
                 ],
-                3200
+                2600
             ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3000
+                2600
             )
         ]);
 

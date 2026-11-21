@@ -13,24 +13,38 @@ try {
     configure({ tmdbApiKey });
 } catch {}
 
+const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
+const ENC_DEC_API = 'https://enc-dec.app/api';
+
 const VIDNEST_V2_SECRET = 'K3p8vQ2mX9rL5wZ0fN7bG1sH4tJ6dC9_y8S3wM1nQ5pL2';
 const VIDNEST_BASE = 'https://new.vidnest.fun';
 const VIDNEST_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
+    'User-Agent': DEFAULT_UA,
     'Accept': 'application/json, */*',
     'Origin': 'https://vidnest.fun',
     'Referer': 'https://vidnest.fun/'
 };
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const NEGATIVE_CACHE_TTL_MS = 60 * 1000;
 const upstreamCache = new Map<string, { data: any; expiresAt: number }>();
+const negativeCache = new Map<string, number>();
 const inFlightMap = new Map<string, Promise<any>>();
 
-async function cachedSingleFlight<T>(key: string, fetcher: () => Promise<T>, shouldCache: (val: T) => boolean): Promise<T> {
+async function cachedSingleFlight<T>(
+    key: string,
+    fetcher: () => Promise<T>,
+    shouldCache: (val: T) => boolean,
+    ttlMs: number = CACHE_TTL_MS
+): Promise<T> {
     const now = Date.now();
     const cached = upstreamCache.get(key);
     if (cached && cached.expiresAt > now) {
         return cached.data as T;
+    }
+    const negUntil = negativeCache.get(key);
+    if (negUntil && negUntil > now) {
+        return null as unknown as T;
     }
     if (inFlightMap.has(key)) {
         return inFlightMap.get(key)! as Promise<T>;
@@ -39,7 +53,8 @@ async function cachedSingleFlight<T>(key: string, fetcher: () => Promise<T>, sho
         try {
             const result = await fetcher();
             if (shouldCache(result)) {
-                upstreamCache.set(key, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+                upstreamCache.set(key, { data: result, expiresAt: Date.now() + ttlMs });
+                negativeCache.delete(key);
             }
             return result;
         } finally {
@@ -133,8 +148,8 @@ export function isCleanEnglishStream(url: string, server: string = '', quality: 
         s.includes('vanguard') ||
         s.includes('apogee') ||
         s.includes('tcloud') ||
-        q.includes('hindi') || q.includes('tamil') || q.includes('telugu') || q.includes('punjabi') || q.includes('dublado') || q.includes('latino') || q.includes('kannada') ||
-        s.includes('hindi') || s.includes('tamil') || s.includes('telugu') || s.includes('punjabi') || s.includes('dublado') || s.includes('latino') || s.includes('kannada')
+        q.includes('hindi') || q.includes('tamil') || q.includes('telugu') || q.includes('punjabi') || q.includes('dublado') || q.includes('latino') || q.includes('kannada') || q.includes('bengali') ||
+        s.includes('hindi') || s.includes('tamil') || s.includes('telugu') || s.includes('punjabi') || s.includes('dublado') || s.includes('latino') || s.includes('kannada') || s.includes('bengali')
     ) {
         return false;
     }
@@ -162,27 +177,51 @@ export interface VidnestBackendSpec {
     path: string;
 }
 
+// Verified HTTP 200/206 playable VidNest v2 backends across movies & TV
 export const DEFAULT_VIDNEST_BACKENDS: VidnestBackendSpec[] = [
-    { name: 'Beta HD', path: 'flixhq' },
-    { name: 'Zeta Cloud', path: 'nextgencloudfabric' }
+    { name: 'Beta 4K', path: 'flixhq' },
+    { name: 'Lamda HD', path: 'ophim' },
+    { name: 'Prime HD', path: 'rpmvid' },
+    { name: 'Direct MP4', path: 'moviesapi' }
 ];
+
+const HEALTHY_FALLBACK_PATHS = ['ophim', 'rpmvid', 'moviesapi'] as const;
+
+function normalizeVidnestBackendPath(path: string, providerId: string): string {
+    // nextgencloudfabric, onehd, vidlink return 502; remap transparently to verified working backends
+    if (path === 'nextgencloudfabric' || path === 'onehd' || path === 'vidlink' || path === 'hollymoviehd' || path === 'allmovies') {
+        let hash = 0;
+        for (let i = 0; i < providerId.length; i++) {
+            hash = ((hash << 5) - hash + providerId.charCodeAt(i)) | 0;
+        }
+        return HEALTHY_FALLBACK_PATHS[Math.abs(hash) % HEALTHY_FALLBACK_PATHS.length];
+    }
+    return path;
+}
 
 async function fetchVidnestBackendRaw(path: string, segment: string, timeoutMs: number): Promise<any | null> {
     const cacheKey = `vidnestv2:${path}:${segment}`;
     const sharedPromise = cachedSingleFlight(
         cacheKey,
         async () => {
-            for (let attempt = 0; attempt < 3; attempt++) {
+            for (let attempt = 0; attempt < 2; attempt++) {
                 if (attempt > 0) {
-                    await new Promise((r) => setTimeout(r, 250 * attempt));
+                    await new Promise((r) => setTimeout(r, 150));
                 }
                 try {
                     const reqUrl = withVidnestNonce(`${VIDNEST_BASE}/${path}/${segment}`);
                     const res = await fetch(reqUrl, {
                         headers: VIDNEST_HEADERS,
-                        signal: AbortSignal.timeout(4500)
+                        signal: AbortSignal.timeout(3200)
                     });
-                    if (!res.ok) continue;
+                    if (!res.ok) {
+                        // Fail fast on dead endpoints (403/404/502) to avoid stalling callers
+                        if (res.status === 404 || res.status === 403 || res.status === 502) {
+                            negativeCache.set(cacheKey, Date.now() + NEGATIVE_CACHE_TTL_MS);
+                            return null;
+                        }
+                        continue;
+                    }
                     const json = (await res.json()) as any;
                     if (!json) continue;
 
@@ -205,28 +244,11 @@ async function fetchVidnestBackendRaw(path: string, segment: string, timeoutMs: 
         (val) => Boolean(val && (val.url || (Array.isArray(val.streams) && val.streams.length > 0) || (Array.isArray(val.sources) && val.sources.length > 0)))
     );
 
-    const callerTimeout = Math.max(timeoutMs, 4200);
+    const callerTimeout = Math.min(Math.max(timeoutMs, 1800), 3800);
     return Promise.race([
         sharedPromise,
         new Promise<null>((resolve) => setTimeout(() => resolve(null), callerTimeout))
     ]);
-}
-
-export function prewarmSharedUpstreams(media: { tmdbId: string; type: 'movie' | 'tv'; season?: number; episode?: number }): void {
-    const season = Number(media.season || 1) || 1;
-    const episode = Number(media.episode || 1) || 1;
-    const segment = media.type === 'tv'
-        ? `tv/${media.tmdbId}/${season}/${episode}`
-        : `movie/${media.tmdbId}`;
-    fetchVidnestBackendRaw('flixhq', segment, 5500).catch(() => {});
-    fetchVidnestBackendRaw('nextgencloudfabric', segment, 5500).catch(() => {});
-    resolveRiveStreamClean(
-        { tmdbId: media.tmdbId, type: media.type, season, episode, s: season, e: episode } as any,
-        'prewarm',
-        'Prewarm',
-        (u) => u,
-        5500
-    ).catch(() => {});
 }
 
 /**
@@ -238,7 +260,7 @@ export async function resolveVidnestV2(
     providerName: string,
     createProxyFn: (url: string, headers?: Record<string, string>) => string,
     backends: VidnestBackendSpec[] = DEFAULT_VIDNEST_BACKENDS,
-    timeoutMs: number = 3800
+    timeoutMs: number = 2800
 ): Promise<{ sources: Source[]; subtitles: Subtitle[] }> {
     const { season, episode } = getMediaSeasonEpisode(media);
     const segment = media.type === 'tv'
@@ -249,7 +271,16 @@ export async function resolveVidnestV2(
     const subtitles: Subtitle[] = [];
     const seenUrls = new Set<string>();
 
-    await Promise.allSettled(backends.map(async (b) => {
+    const normalizedBackends: VidnestBackendSpec[] = [];
+    const seenPaths = new Set<string>();
+    for (const b of backends) {
+        const mappedPath = normalizeVidnestBackendPath(b.path, providerId);
+        if (seenPaths.has(mappedPath)) continue;
+        seenPaths.add(mappedPath);
+        normalizedBackends.push({ name: b.name, path: mappedPath });
+    }
+
+    await Promise.allSettled(normalizedBackends.map(async (b) => {
         try {
             const data = await fetchVidnestBackendRaw(b.path, segment, timeoutMs);
             if (!data || typeof data !== 'object') return;
@@ -355,9 +386,160 @@ export async function resolveVidnestV2(
 }
 
 /**
- * Resolves native 2-stage encrypted streams from vidup.to (Euro, CineX, Zenith, Premier, Eclipse)
+ * Resolves native fast VidLink streams (vidlink.pro/api/b/ via enc-vidlink, ~150ms).
  */
-export async function resolveVidupNative(
+export async function resolveVidlinkNative(
+    media: ProviderMediaObject,
+    providerId: string,
+    providerName: string,
+    createProxyFn: (url: string, headers?: Record<string, string>) => string,
+    timeoutMs: number = 3200
+): Promise<{ sources: Source[]; subtitles: Subtitle[] }> {
+    const { season, episode } = getMediaSeasonEpisode(media);
+    const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
+    const VL_HEADERS = {
+        'User-Agent': DEFAULT_UA,
+        'Referer': 'https://vidlink.pro/',
+        'Origin': 'https://vidlink.pro'
+    };
+
+    const sharedPromise = cachedSingleFlight(
+        `vidlink:${segmentKey}`,
+        async () => {
+            try {
+                const encRes = await fetch(`${ENC_DEC_API}/enc-vidlink?text=${encodeURIComponent(String(media.tmdbId))}`, {
+                    headers: VL_HEADERS,
+                    signal: AbortSignal.timeout(2500)
+                });
+                if (!encRes.ok) return null;
+                const encData = (await encRes.json()) as any;
+                const encId = encData?.result;
+                if (!encId) return null;
+
+                const endpoint = media.type === 'tv'
+                    ? `https://vidlink.pro/api/b/tv/${encId}/${season}/${episode}`
+                    : `https://vidlink.pro/api/b/movie/${encId}`;
+
+                const streamRes = await fetch(endpoint, {
+                    headers: VL_HEADERS,
+                    signal: AbortSignal.timeout(3000)
+                });
+                if (!streamRes.ok) return null;
+                const data = (await streamRes.json()) as any;
+                if (data?.stream && (data.stream.qualities || data.stream.playlist)) {
+                    return data.stream;
+                }
+            } catch {}
+            return null;
+        },
+        (val) => Boolean(val && (val.qualities || val.playlist))
+    );
+
+    const stream = await Promise.race([
+        sharedPromise,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs))
+    ]);
+
+    const sources: Source[] = [];
+    const subtitles: Subtitle[] = [];
+    if (!stream) return { sources, subtitles };
+
+    if (stream.qualities && typeof stream.qualities === 'object') {
+        const entries = Object.entries(stream.qualities) as [string, any][];
+        // Sort highest resolution first (1080 -> 720 -> 480 -> 360)
+        entries.sort((a, b) => (parseInt(b[0], 10) || 0) - (parseInt(a[0], 10) || 0));
+        for (const [q, details] of entries) {
+            if (details?.url && isCleanEnglishStream(details.url, 'Direct', q)) {
+                const qLabel = q.includes('p') ? q : `${q}p`;
+                sources.push({
+                    url: details.url,
+                    quality: qLabel,
+                    type: getSourceType(details.url, details.type === 'hls' || details.url.includes('.m3u8')),
+                    server: `Direct ${qLabel}`,
+                    audioTracks: [{ language: 'en', label: 'English' }],
+                    provider: {
+                        name: `${providerName} (Direct ${qLabel})`,
+                        id: `${providerId}-direct-${qLabel.toLowerCase()}`
+                    }
+                });
+            }
+        }
+    }
+
+    if (typeof stream.playlist === 'string' && isCleanEnglishStream(stream.playlist, 'HLS Master')) {
+        sources.push({
+            url: createProxyFn(stream.playlist, VL_HEADERS),
+            quality: '1080p',
+            type: 'hls',
+            server: 'HLS Master',
+            audioTracks: [{ language: 'en', label: 'English' }],
+            provider: {
+                name: `${providerName} (HLS Master)`,
+                id: `${providerId}-hls`
+            }
+        });
+    }
+
+    if (Array.isArray(stream.captions)) {
+        for (const sub of stream.captions) {
+            if (sub?.url && typeof sub.url === 'string' && sub.url.startsWith('http')) {
+                subtitles.push({
+                    url: sub.url,
+                    language: (sub.language || 'en').slice(0, 2).toLowerCase(),
+                    label: sub.language || 'English',
+                    format: sub.type === 'srt' || sub.url.endsWith('.srt') ? 'srt' : 'vtt'
+                } as Subtitle);
+            }
+        }
+    }
+
+    return { sources, subtitles };
+}
+
+/**
+ * Resolves native CineJoy / Wing.st 4K/1080p HLS streams (Light, Nebula, Sirius, Polaris).
+ */
+let cachedCinejoyServers: { list: Array<{ name: string; is4k: boolean }>; expiresAt: number } | null = null;
+
+async function getCinejoyServerList(): Promise<Array<{ name: string; is4k: boolean }>> {
+    const now = Date.now();
+    if (cachedCinejoyServers && cachedCinejoyServers.expiresAt > now) {
+        return cachedCinejoyServers.list;
+    }
+    const fallback = [
+        { name: 'Light', is4k: true },
+        { name: 'Sirius', is4k: true },
+        { name: 'Nebula', is4k: false },
+        { name: 'Polaris', is4k: false }
+    ];
+    try {
+        const res = await fetch('https://api.wing.st/servers', {
+            headers: {
+                'Accept': '*/*',
+                'Origin': 'https://cinejoy.pk',
+                'Referer': 'https://cinejoy.pk/',
+                'User-Agent': DEFAULT_UA
+            },
+            signal: AbortSignal.timeout(2500)
+        });
+        if (res.ok) {
+            const json = (await res.json()) as any;
+            if (Array.isArray(json?.servers) && json.servers.length > 0) {
+                const list = json.servers
+                    .filter((s: any) => s?.name && s.status !== 'down')
+                    .map((s: any) => ({ name: String(s.name), is4k: Boolean(s['4k']) }));
+                if (list.length > 0) {
+                    cachedCinejoyServers = { list, expiresAt: now + 15 * 60 * 1000 };
+                    return list;
+                }
+            }
+        }
+    } catch {}
+    cachedCinejoyServers = { list: fallback, expiresAt: now + 5 * 60 * 1000 };
+    return fallback;
+}
+
+export async function resolveCinejoyNative(
     media: ProviderMediaObject,
     providerId: string,
     providerName: string,
@@ -366,11 +548,319 @@ export async function resolveVidupNative(
 ): Promise<{ sources: Source[]; subtitles: Subtitle[] }> {
     const { season, episode } = getMediaSeasonEpisode(media);
     const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
-    const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
-    const BASE = 'https://vidup.to';
-    const ENC_API = 'https://enc-dec.app/api';
+    const CJ_HEADERS = {
+        'Accept': '*/*',
+        'Origin': 'https://cinejoy.pk',
+        'Referer': 'https://cinejoy.pk/',
+        'User-Agent': DEFAULT_UA
+    };
 
-    const rawItems = await cachedSingleFlight(
+    const rawItemsPromise = cachedSingleFlight(
+        `cinejoy:${segmentKey}`,
+        async () => {
+            const list: Array<{ serverName: string; url: string; quality: string; captions: any[] }> = [];
+            try {
+                const title = String(media.title || media.tmdbId || 'Movie');
+                const year = String((media as any).year || (media as any).releaseYear || '2024');
+                const imdb = String((media as any).imdbId || '');
+                const servers = await getCinejoyServerList();
+
+                const resolved = await Promise.allSettled(servers.map(async (srv) => {
+                    try {
+                        const targetUrl = media.type === 'tv'
+                            ? `https://api.wing.st/?title=${encodeURIComponent(title)}&type=series&year=${encodeURIComponent(year)}&imdb=${encodeURIComponent(imdb)}&tmdb=${encodeURIComponent(String(media.tmdbId))}&server=${encodeURIComponent(srv.name)}&season=${season}&episode=${episode}`
+                            : `https://api.wing.st/?title=${encodeURIComponent(title)}&type=movie&year=${encodeURIComponent(year)}&imdb=${encodeURIComponent(imdb)}&tmdb=${encodeURIComponent(String(media.tmdbId))}&server=${encodeURIComponent(srv.name)}`;
+
+                        const encRes = await fetch(`${ENC_DEC_API}/enc-cinejoy?url=${encodeURIComponent(targetUrl)}`, {
+                            signal: AbortSignal.timeout(2500)
+                        });
+                        if (!encRes.ok) return null;
+                        const encJson = (await encRes.json()) as any;
+                        if (encJson?.status !== 200 || !encJson?.result?.data || !encJson?.result?.state) return null;
+
+                        const payload = Buffer.from(encJson.result.data, 'base64url');
+                        const gRes = await fetch('https://api.wing.st/g', {
+                            method: 'POST',
+                            body: payload,
+                            headers: CJ_HEADERS,
+                            signal: AbortSignal.timeout(3500)
+                        });
+                        if (!gRes.ok) return null;
+                        const gBuf = Buffer.from(await gRes.arrayBuffer());
+                        if (gBuf.length === 0) return null;
+
+                        const decRes = await fetch(`${ENC_DEC_API}/dec-cinejoy`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                text: gBuf.toString('base64url'),
+                                state: encJson.result.state
+                            }),
+                            signal: AbortSignal.timeout(2500)
+                        });
+                        if (!decRes.ok) return null;
+                        const decJson = (await decRes.json()) as any;
+                        const streamArr = decJson?.result?.data?.stream;
+                        if (!Array.isArray(streamArr) || streamArr.length === 0) return null;
+
+                        const primary = streamArr[0];
+                        const playlist = primary?.playlist || primary?.url;
+                        if (!playlist || typeof playlist !== 'string' || !isCleanEnglishStream(playlist, srv.name)) {
+                            return null;
+                        }
+                        return {
+                            serverName: srv.name,
+                            url: playlist,
+                            quality: srv.is4k ? '4K' : '1080p',
+                            captions: Array.isArray(primary.captions) ? primary.captions : []
+                        };
+                    } catch {
+                        return null;
+                    }
+                }));
+
+                for (const r of resolved) {
+                    if (r.status === 'fulfilled' && r.value) {
+                        list.push(r.value);
+                    }
+                }
+            } catch {}
+            return list;
+        },
+        (val) => Array.isArray(val) && val.length > 0
+    );
+
+    const rawItems = await Promise.race([
+        rawItemsPromise,
+        new Promise<Array<{ serverName: string; url: string; quality: string; captions: any[] }>>((resolve) =>
+            setTimeout(() => resolve([]), Math.min(timeoutMs, 3800))
+        )
+    ]);
+
+    const sources: Source[] = [];
+    const subtitles: Subtitle[] = [];
+    const seenSub = new Set<string>();
+
+    for (const item of rawItems) {
+        for (const c of item.captions) {
+            if (c?.url && typeof c.url === 'string' && c.url.startsWith('http') && !seenSub.has(c.url)) {
+                seenSub.add(c.url);
+                subtitles.push({
+                    url: c.url,
+                    language: (c.language || c.id || 'en').slice(0, 2).toLowerCase(),
+                    label: c.label || c.language || 'English',
+                    format: c.type === 'srt' || c.url.endsWith('.srt') ? 'srt' : 'vtt'
+                } as Subtitle);
+            }
+        }
+
+        const proxiedUrl = createProxyFn(item.url, {
+            'User-Agent': DEFAULT_UA,
+            'Referer': 'https://cinejoy.pk/',
+            'Origin': 'https://cinejoy.pk'
+        });
+
+        sources.push({
+            url: proxiedUrl,
+            quality: item.quality,
+            type: getSourceType(item.url, true),
+            server: item.serverName,
+            audioTracks: [{ language: 'en', label: 'English' }],
+            provider: {
+                name: `${providerName} (${item.serverName})`,
+                id: `${providerId}-${item.serverName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
+            }
+        });
+    }
+
+    return { sources, subtitles };
+}
+
+/**
+ * Resolves native Hexa.su / Flixer.su HLS streams (Alpha, Bravo, Delta, Echo) using cached Cap PoW token.
+ */
+let hexaCapState: { token: string; remainingUses: number; expiresAt: number } | null = null;
+let hexaCapInFlight: Promise<string | null> | null = null;
+
+async function getHexaCapToken(): Promise<string | null> {
+    const now = Date.now();
+    if (hexaCapState && hexaCapState.remainingUses > 0 && hexaCapState.expiresAt > now) {
+        hexaCapState.remainingUses--;
+        return hexaCapState.token;
+    }
+    if (hexaCapInFlight) {
+        return hexaCapInFlight;
+    }
+    hexaCapInFlight = (async () => {
+        try {
+            const chHeaders = {
+                'accept-language': 'en-US,en;q=0.9',
+                'origin': 'https://hexa.su',
+                'referer': 'https://hexa.su/',
+                'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 OPR/129.0.0.0 (Edition std-2)'
+            };
+            const challengeRes = await fetch('https://cap.hexa.su/15d2cf0395/challenge', {
+                method: 'POST',
+                headers: chHeaders,
+                signal: AbortSignal.timeout(3000)
+            });
+            if (!challengeRes.ok) return null;
+            const challenge = await challengeRes.json();
+
+            const encRes = await fetch(`${ENC_DEC_API}/enc-hexa`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ challenge_data: challenge }),
+                signal: AbortSignal.timeout(3000)
+            });
+            if (!encRes.ok) return null;
+            const encJson = (await encRes.json()) as any;
+            if (encJson?.status !== 200 || !encJson?.result) return null;
+
+            const redeemRes = await fetch('https://cap.hexa.su/15d2cf0395/redeem', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...chHeaders },
+                body: JSON.stringify(encJson.result),
+                signal: AbortSignal.timeout(3000)
+            });
+            if (!redeemRes.ok) return null;
+            const redeem = (await redeemRes.json()) as any;
+            if (typeof redeem?.token === 'string' && redeem.token.length > 0) {
+                hexaCapState = {
+                    token: redeem.token,
+                    remainingUses: 14,
+                    expiresAt: Date.now() + 4 * 60 * 1000
+                };
+                return redeem.token;
+            }
+        } catch {}
+        return null;
+    })();
+
+    try {
+        return await hexaCapInFlight;
+    } finally {
+        hexaCapInFlight = null;
+    }
+}
+
+export async function resolveHexaNative(
+    media: ProviderMediaObject,
+    providerId: string,
+    providerName: string,
+    createProxyFn: (url: string, headers?: Record<string, string>) => string,
+    timeoutMs: number = 4200
+): Promise<{ sources: Source[]; subtitles: Subtitle[] }> {
+    const { season, episode } = getMediaSeasonEpisode(media);
+    const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
+
+    const rawItemsPromise = cachedSingleFlight(
+        `hexa:${segmentKey}`,
+        async () => {
+            const list: Array<{ serverName: string; url: string; quality: string }> = [];
+            try {
+                const capToken = await getHexaCapToken();
+                if (!capToken) return list;
+
+                const apiKey = crypto.randomBytes(32).toString('hex');
+                const endpoint = media.type === 'tv'
+                    ? `https://theemoviedb.hexa.su/api/tmdb/tv/${media.tmdbId}/season/${season}/episode/${episode}/images`
+                    : `https://theemoviedb.hexa.su/api/tmdb/movie/${media.tmdbId}/images`;
+
+                const encRes = await fetch(endpoint, {
+                    headers: {
+                        'User-Agent': DEFAULT_UA,
+                        'Referer': 'https://hexa.su/',
+                        'Origin': 'https://hexa.su',
+                        'Accept': 'text/plain',
+                        'X-Fingerprint-Lite': 'e9136c41504646444',
+                        'X-Cap-Token': capToken,
+                        'X-Api-Key': apiKey
+                    },
+                    signal: AbortSignal.timeout(5200)
+                });
+                if (!encRes.ok) {
+                    if (encRes.status === 403 || encRes.status === 401) {
+                        hexaCapState = null;
+                    }
+                    return list;
+                }
+                const encText = await encRes.text();
+                if (!encText) return list;
+
+                const decRes = await fetch(`${ENC_DEC_API}/dec-hexa`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text: encText, key: apiKey }),
+                    signal: AbortSignal.timeout(3000)
+                });
+                if (!decRes.ok) return list;
+                const decJson = (await decRes.json()) as any;
+                const rawSources = decJson?.result?.sources;
+                if (!Array.isArray(rawSources)) return list;
+
+                for (const s of rawSources) {
+                    if (!s?.url || typeof s.url !== 'string') continue;
+                    const srvRaw = String(s.server || s.name || 'Alpha');
+                    const srvName = srvRaw.charAt(0).toUpperCase() + srvRaw.slice(1);
+                    if (!isCleanEnglishStream(s.url, srvName, s.quality)) continue;
+                    list.push({
+                        serverName: srvName,
+                        url: s.url,
+                        quality: s.quality && s.quality !== 'auto' ? String(s.quality) : '1080p'
+                    });
+                }
+            } catch {}
+            return list;
+        },
+        (val) => Array.isArray(val) && val.length > 0
+    );
+
+    const rawItems = await Promise.race([
+        rawItemsPromise,
+        new Promise<Array<{ serverName: string; url: string; quality: string }>>((resolve) =>
+            setTimeout(() => resolve([]), Math.min(timeoutMs, 3800))
+        )
+    ]);
+
+    const sources: Source[] = [];
+    for (const item of rawItems) {
+        const proxiedUrl = createProxyFn(item.url, {
+            'User-Agent': DEFAULT_UA,
+            'Referer': 'https://hexa.su/',
+            'Origin': 'https://hexa.su'
+        });
+        sources.push({
+            url: proxiedUrl,
+            quality: item.quality,
+            type: getSourceType(item.url, true),
+            server: item.serverName,
+            audioTracks: [{ language: 'en', label: 'English' }],
+            provider: {
+                name: `${providerName} (${item.serverName})`,
+                id: `${providerId}-${item.serverName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
+            }
+        });
+    }
+
+    return { sources, subtitles: [] };
+}
+
+/**
+ * Resolves native 2-stage encrypted streams from vidup.to (Euro, CineX, Zenith, Premier, Eclipse)
+ */
+export async function resolveVidupNative(
+    media: ProviderMediaObject,
+    providerId: string,
+    providerName: string,
+    createProxyFn: (url: string, headers?: Record<string, string>) => string,
+    timeoutMs: number = 4600
+): Promise<{ sources: Source[]; subtitles: Subtitle[] }> {
+    const { season, episode } = getMediaSeasonEpisode(media);
+    const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
+    const BASE = 'https://vidup.to';
+
+    const rawItemsPromise = cachedSingleFlight(
         `vidup:${segmentKey}`,
         async () => {
             const list: Array<{ serverName: string; url: string; mp4: boolean; is4k: boolean; tracks: any[] }> = [];
@@ -380,8 +870,8 @@ export async function resolveVidupNative(
                     : `${BASE}/movie/${media.tmdbId}/`;
 
                 const pageRes = await fetch(embedUrl, {
-                    headers: { 'User-Agent': UA, 'Referer': `${BASE}/` },
-                    signal: AbortSignal.timeout(timeoutMs)
+                    headers: { 'User-Agent': DEFAULT_UA, 'Referer': `${BASE}/` },
+                    signal: AbortSignal.timeout(4000)
                 });
                 if (!pageRes.ok) return list;
 
@@ -394,12 +884,12 @@ export async function resolveVidupNative(
                 if (!token) return list;
 
                 const xhrHeaders = {
-                    'User-Agent': UA,
+                    'User-Agent': DEFAULT_UA,
                     'Referer': `${BASE}/`,
                     'X-Requested-With': 'XMLHttpRequest'
                 };
 
-                const s1Res = await fetch(`${ENC_API}/enc-vidup?text=${encodeURIComponent(token)}&stage=1`, {
+                const s1Res = await fetch(`${ENC_DEC_API}/enc-vidup?text=${encodeURIComponent(token)}&stage=1`, {
                     signal: AbortSignal.timeout(2500)
                 });
                 const s1Json = (await s1Res.json()) as any;
@@ -414,7 +904,7 @@ export async function resolveVidupNative(
                 const text1 = await p1Res.text();
                 if (!text1) return list;
 
-                const s2Res = await fetch(`${ENC_API}/enc-vidup?text=${encodeURIComponent(text1)}&stage=2`, {
+                const s2Res = await fetch(`${ENC_DEC_API}/enc-vidup?text=${encodeURIComponent(text1)}&stage=2`, {
                     signal: AbortSignal.timeout(2500)
                 });
                 const s2Json = (await s2Res.json()) as any;
@@ -428,14 +918,14 @@ export async function resolveVidupNative(
                 });
                 const serversEnc = await srvRes.text();
 
-                const decSrvRes = await fetch(`${ENC_API}/dec-vidup`, {
+                const decSrvRes = await fetch(`${ENC_DEC_API}/dec-vidup`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ text: serversEnc }),
                     signal: AbortSignal.timeout(2500)
                 });
                 const decSrvJson = (await decSrvRes.json()) as any;
-                const servers = Array.isArray(decSrvJson.result) ? decSrvJson.result.slice(0, 5) : [];
+                const servers = Array.isArray(decSrvJson.result) ? decSrvJson.result.slice(0, 6) : [];
 
                 const resolved = await Promise.allSettled(servers.map(async (srv: any) => {
                     if (!srv?.data) return null;
@@ -443,10 +933,10 @@ export async function resolveVidupNative(
                         const strRes = await fetch(`${streamUrl}/${srv.data}`, {
                             method: 'POST',
                             headers: { ...xhrHeaders, 'X-CSRF-Token': token2 },
-                            signal: AbortSignal.timeout(2500)
+                            signal: AbortSignal.timeout(2800)
                         });
                         const strEnc = await strRes.text();
-                        const decStrRes = await fetch(`${ENC_API}/dec-vidup`, {
+                        const decStrRes = await fetch(`${ENC_DEC_API}/dec-vidup`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ text: strEnc }),
@@ -478,6 +968,13 @@ export async function resolveVidupNative(
         (val) => Array.isArray(val) && val.length > 0
     );
 
+    const rawItems = await Promise.race([
+        rawItemsPromise,
+        new Promise<Array<{ serverName: string; url: string; mp4: boolean; is4k: boolean; tracks: any[] }>>((resolve) =>
+            setTimeout(() => resolve([]), Math.min(timeoutMs, 4200))
+        )
+    ]);
+
     const sources: Source[] = [];
     const subtitles: Subtitle[] = [];
 
@@ -494,9 +991,14 @@ export async function resolveVidupNative(
         }
 
         let finalUrl = item.url;
-        if (finalUrl.includes('zenoak.top') || finalUrl.includes('peakpine.top')) {
+        if (
+            !item.mp4 ||
+            finalUrl.includes('goldenkite.top') ||
+            finalUrl.includes('zenoak.top') ||
+            finalUrl.includes('peakpine.top')
+        ) {
             finalUrl = createProxyFn(finalUrl, {
-                'User-Agent': UA,
+                'User-Agent': DEFAULT_UA,
                 'Referer': `${BASE}/`,
                 'Origin': BASE
             });
@@ -527,7 +1029,7 @@ export async function resolveRiveStreamClean(
     providerId: string,
     providerName: string,
     createProxyFn: (url: string, headers?: Record<string, string>) => string,
-    timeoutMs: number = 3500
+    timeoutMs: number = 3200
 ): Promise<Source[]> {
     const { season, episode } = getMediaSeasonEpisode(media);
     const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
@@ -538,7 +1040,7 @@ export async function resolveRiveStreamClean(
             try {
                 const data: any = await Promise.race([
                     rivestream.fetchSources(media.tmdbId, media.type, season, episode),
-                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 5500))
+                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))
                 ]);
                 return data && Array.isArray(data.sources) && data.sources.length > 0 ? data : null;
             } catch {
@@ -548,7 +1050,7 @@ export async function resolveRiveStreamClean(
         (val) => Boolean(val && Array.isArray(val.sources) && val.sources.length > 0)
     );
 
-    const callerTimeout = Math.max(timeoutMs, 3600);
+    const callerTimeout = Math.min(Math.max(timeoutMs, 2000), 3800);
     const rawData = await Promise.race([
         sharedPromise,
         new Promise<null>((resolve) => setTimeout(() => resolve(null), callerTimeout))
@@ -588,4 +1090,46 @@ export async function resolveRiveStreamClean(
     }
 
     return sources;
+}
+
+export function prewarmSharedUpstreams(media: {
+    tmdbId: string;
+    type: 'movie' | 'tv';
+    season?: number;
+    episode?: number;
+    title?: string;
+    year?: number | string;
+    imdbId?: string;
+}): void {
+    const season = Number(media.season || 1) || 1;
+    const episode = Number(media.episode || 1) || 1;
+    const segment = media.type === 'tv'
+        ? `tv/${media.tmdbId}/${season}/${episode}`
+        : `movie/${media.tmdbId}`;
+    const mediaStub = {
+        tmdbId: media.tmdbId,
+        type: media.type,
+        season,
+        episode,
+        s: season,
+        e: episode,
+        title: media.title || '',
+        year: media.year || '',
+        imdbId: media.imdbId || ''
+    } as any;
+
+    // Prewarm all 4 verified VidNest v2 backends + Hexa + VidLink + VidUp + RiveStream
+    fetchVidnestBackendRaw('flixhq', segment, 3500).catch(() => {});
+    fetchVidnestBackendRaw('ophim', segment, 3500).catch(() => {});
+    fetchVidnestBackendRaw('rpmvid', segment, 3500).catch(() => {});
+    fetchVidnestBackendRaw('moviesapi', segment, 3500).catch(() => {});
+    resolveVidlinkNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 3500).catch(() => {});
+    resolveHexaNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 5000).catch(() => {});
+    resolveVidupNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 5500).catch(() => {});
+    resolveRiveStreamClean(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4500).catch(() => {});
+
+    // Prewarm CineJoy once TMDB metadata (title/year/imdbId) is available
+    if (media.title) {
+        resolveCinejoyNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 5000).catch(() => {});
+    }
 }

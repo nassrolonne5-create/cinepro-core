@@ -22,6 +22,10 @@ export interface MpegTsInspectionInfo {
     packetCount: number;
     serviceName?: string;
     providerName?: string;
+    videoCodec?: 'h264' | 'hevc' | 'mpeg' | null;
+    videoPackets?: number;
+    audioPackets?: number;
+    audioOnly?: boolean;
     estimatedBitrateKbps?: number;
     inspectedAt: string;
 }
@@ -434,8 +438,9 @@ export const CORE_SPORTS_CHANNELS: LiveChannel[] = [
         quality: '1080p',
         featured: true,
         streams: [
-            { label: 'beIN Sports HD Qatar (Server 1 — Primary 1080p)', url: `${EDGE_CDN_BASE}/premium578/index.m3u8`, quality: '1080p', language: 'ar', headers: DEMBED_HEADERS },
-            { label: 'beIN Sports HD Qatar (Server 2 — Cast Backup 1080p)', url: 'https://dlstreams.st/cast/stream-578.m3u8', quality: '1080p', language: 'ar', headers: TOSSEQUIP_HEADERS }
+            { label: 'beIN Sports Open / News AR (Server 1 — WideIPTV HD 1080p)', url: 'https://wideiptv.top/player/beINARNEWS/index.m3u8', quality: '1080p', language: 'ar', headers: WIDEIPTV_HEADERS },
+            { label: 'beIN Sports HD Qatar (Server 2 — Primary Edge 1080p)', url: `${EDGE_CDN_BASE}/premium578/index.m3u8`, quality: '1080p', language: 'ar', headers: DEMBED_HEADERS },
+            { label: 'beIN Sports HD Qatar (Server 3 — Cast Backup 1080p)', url: 'https://dlstreams.st/cast/stream-578.m3u8', quality: '1080p', language: 'ar', headers: TOSSEQUIP_HEADERS }
         ]
     },
     {
@@ -569,7 +574,9 @@ export const CORE_SPORTS_CHANNELS: LiveChannel[] = [
         quality: '1080p',
         featured: true,
         streams: [
-            { label: 'beIN Sports 2 English (Server 1 — International Feed 1080p)', url: `${EDGE_CDN_BASE}/premium713/index.m3u8`, quality: '1080p', language: 'en', headers: DEMBED_HEADERS }
+            { label: 'beIN Sports 2 English MENA (Server 1 — Edge 1080p H.264 + AAC)', url: `${EDGE_CDN_BASE}/premium90/index.m3u8`, quality: '1080p', language: 'en', headers: DEMBED_HEADERS },
+            { label: 'beIN Sports 2 English MENA (Server 2 — Cast Backup 1080p)', url: 'https://dlstreams.st/cast/stream-90.m3u8', quality: '1080p', language: 'en', headers: TOSSEQUIP_HEADERS },
+            { label: 'beIN Sports 2 English (Server 3 — International Feed 1080p)', url: `${EDGE_CDN_BASE}/premium713/index.m3u8`, quality: '1080p', language: 'en', headers: DEMBED_HEADERS }
         ]
     },
     {
@@ -601,7 +608,8 @@ export const CORE_SPORTS_CHANNELS: LiveChannel[] = [
         quality: '1080p',
         featured: true,
         streams: [
-            { label: 'beIN SPORTS USA (Server 1 — Primary 1080p)', url: `${EDGE_CDN_BASE}/premium425/index.m3u8`, quality: '1080p', language: 'en', headers: DEMBED_HEADERS }
+            { label: 'beIN SPORTS USA (Server 1 — Primary 1080p)', url: `${EDGE_CDN_BASE}/premium425/index.m3u8`, quality: '1080p', language: 'en', headers: DEMBED_HEADERS },
+            { label: 'beIN SPORTS USA (Server 2 — iptv-org Direct HD)', url: 'https://tvsen6.aynaott.com/beinsports/index.m3u8', quality: '720p', language: 'en' }
         ]
     },
     {
@@ -634,7 +642,9 @@ export const CORE_SPORTS_CHANNELS: LiveChannel[] = [
         quality: '1080p',
         featured: false,
         streams: [
-            { label: 'beIN SPORTS 2 Australia (Server 1 — Primary 1080p)', url: `${EDGE_CDN_BASE}/premium713/index.m3u8`, quality: '1080p', language: 'en', headers: DEMBED_HEADERS }
+            { label: 'beIN SPORTS 2 Australia (Server 1 — MENA English 1080p)', url: `${EDGE_CDN_BASE}/premium90/index.m3u8`, quality: '1080p', language: 'en', headers: DEMBED_HEADERS },
+            { label: 'beIN SPORTS 2 Australia (Server 2 — International 1080p)', url: `${EDGE_CDN_BASE}/premium713/index.m3u8`, quality: '1080p', language: 'en', headers: DEMBED_HEADERS },
+            { label: 'beIN SPORTS 2 Australia (Server 3 — Cast Backup 1080p)', url: 'https://dlstreams.st/cast/stream-90.m3u8', quality: '1080p', language: 'en', headers: TOSSEQUIP_HEADERS }
         ]
     },
     {
@@ -706,8 +716,8 @@ export const CORE_SPORTS_CHANNELS: LiveChannel[] = [
         quality: '1080p',
         featured: true,
         streams: [
-            { label: 'beIN Sports 3 France (Server 1 — Primary 1080p)', url: `${EDGE_CDN_BASE}/premium118/index.m3u8`, quality: '1080p', language: 'fr', headers: DEMBED_HEADERS },
-            { label: 'beIN Sports 3 France (Server 2 — WideIPTV Bluetier HD — Same Broadcast)', url: 'https://wideiptv.top/player/BEINSPORT3FR/index.m3u8', quality: '1080p', language: 'fr', headers: WIDEIPTV_HEADERS },
+            { label: 'beIN Sports 3 France (Server 1 — WideIPTV Bluetier HD — Live Video)', url: 'https://wideiptv.top/player/BEINSPORT3FR/index.m3u8', quality: '1080p', language: 'fr', headers: WIDEIPTV_HEADERS },
+            { label: 'beIN Sports 3 France (Server 2 — Primary Edge 1080p)', url: `${EDGE_CDN_BASE}/premium118/index.m3u8`, quality: '1080p', language: 'fr', headers: DEMBED_HEADERS },
             { label: 'beIN Sports 3 France (Server 3 — Backup Relay 1080p — Same Broadcast)', url: `${EDGE_CDN_BASE}/premium118/index.m3u8?backup=2`, quality: '1080p', language: 'fr', headers: DEMBED_HEADERS }
         ]
     },
@@ -968,8 +978,7 @@ export const CORE_SPORTS_CHANNELS: LiveChannel[] = [
             { label: 'beIN XTRA Español (Server 2 — iptv-org CloudFront 1080p)', url: 'https://dc1644a9jazgj.cloudfront.net/beIN_Sports_Xtra_Espanol.m3u8', quality: '1080p', language: 'es' },
             { label: 'beIN XTRA Español (Server 3 — iptv-org Xumo ABR)', url: 'https://bein-esp-xumo.amagi.tv/playlist.m3u8', quality: '1080p', language: 'es' },
             { label: 'beIN XTRA Español (Server 4 — iptv-org Tubi CloudFront 720p)', url: 'https://aegis-cloudfront-1.tubi.video/01f6c149-449b-4248-8bda-2278799205ec/playlist.m3u8', quality: '720p', language: 'es' },
-            { label: 'beIN Sports en Español HD (Server 5 — Edge CDN 1080p)', url: `${EDGE_CDN_BASE}/premium372/index.m3u8`, quality: '1080p', language: 'es', headers: DEMBED_HEADERS },
-            { label: 'beIN Sports en Español HD (Server 6 — WideIPTV Bluetier HD)', url: 'https://wideiptv.top/player/BEINSPORTES/index.m3u8', quality: '1080p', language: 'es', headers: WIDEIPTV_HEADERS }
+            { label: 'beIN Sports en Español HD (Server 5 — WideIPTV Bluetier HD)', url: 'https://wideiptv.top/player/BEINSPORTES/index.m3u8', quality: '1080p', language: 'es', headers: WIDEIPTV_HEADERS }
         ]
     },
 
@@ -4522,15 +4531,27 @@ export const CORE_SPORTS_CHANNELS: LiveChannel[] = [
  * Promoted to Server 1 (Primary) while retaining all existing Edge CDN and iptv-org servers as failover backups.
  */
 export const CHANNEL_WIDEIPTV_BLUTIERTV_SLUGS: Record<string, string> = {
-    // 1. beIN Sports Arabic (MENA) — only verified active video transponders (>500KB/seg)
+    // 1. beIN Sports Arabic (MENA) — verified active video transponders
+    'bein-sports-1-ar': 'beINAR',
     'bein-sports-2-ar': 'beINAR2',
     'bein-sports-3-ar': 'beINAR3',
+    'bein-sports-4-ar': 'beINAR4',
+    'bein-sports-5-ar': 'beINAR5',
+    'bein-sports-6-ar': 'beINAR6',
     'bein-sports-7-ar': 'beINAR7',
     'bein-sports-8-ar': 'beINAR8',
     'bein-sports-9-ar': 'beINAR9',
+    'bein-sports-open-ar': 'beINARNEWS',
+    'bein-sports-premium-1-ar': 'beINAR',
     'bein-sports-premium-2-ar': 'beINAR2',
     'bein-sports-premium-3-ar': 'beINAR3',
     'bein-sports-afc-ar': 'beINAR7',
+
+    // 1b. beIN / Sky Cinema Movies (verified H.264 live video transponders)
+    'bein-movies-premiere-en': 'SkyCinemaPremiereUK',
+    'bein-movies-action-en': 'SkyCinemaActionUK',
+    'bein-movies-hits-en': 'SkyCinemaHitsUK',
+    'bein-movies-drama-en': 'SkyCinemaDramaUK',
 
     // 2. beIN Sports France (1-3 & MAX 4-9)
     'bein-sports-fr-1': 'BEINSPORT1FR',
@@ -4687,11 +4708,27 @@ for (const ch of CORE_SPORTS_CHANNELS) {
         (s) =>
             !s.url.includes('wideiptv.top') &&
             !s.url.includes('bluetier.top') &&
-            !s.url.includes('dlstreams.st/cast/') &&
-            !s.url.includes('dlstreams.st/plus/')
+            !(hasStaticCast && s.url.includes(`dlstreams.st/cast/stream-${streamIdNum}.`)) &&
+            !(hasStaticPlus && s.url.includes(`dlstreams.st/plus/stream-${streamIdNum}.`))
     );
 
     const finalOrderedStreams: typeof ch.streams = [];
+
+    const KNOWN_HEVC_WIDEIPTV_SLUGS = new Set<string>(['beINAR2']);
+    const WIDEIPTV_PREFERRED_FIRST_SLUGS = new Set<string>(['beINAR3', 'beINARNEWS', 'BEINSPORT3FR']);
+    const wideIsHevc = Boolean(wideSlug && KNOWN_HEVC_WIDEIPTV_SLUGS.has(wideSlug));
+    const widePreferredFirst = Boolean(wideSlug && !wideIsHevc && WIDEIPTV_PREFERRED_FIRST_SLUGS.has(wideSlug));
+
+    // 0. Verified primary WideIPTV Bluetier H.264 hardware feeds where Plus/Edge transponders are unstable or audio-only
+    if (widePreferredFirst && wideSlug) {
+        finalOrderedStreams.push({
+            label: `${ch.shortName} (Server ${finalOrderedStreams.length + 1} — WideIPTV Bluetier 1080p 50fps)`,
+            url: `https://wideiptv.top/player/${wideSlug}/index.m3u8`,
+            quality: ch.quality || '1080p',
+            language: ch.language,
+            headers: WIDEIPTV_HEADERS
+        });
+    }
 
     // 1. Pre-mapped Plus Global CDN 1080p 50fps (1-hop ehgembxe.cfd -> tims-001.sytes.net, zero rate limit)
     if (hasStaticPlus) {
@@ -4704,8 +4741,8 @@ for (const ch of CORE_SPORTS_CHANNELS) {
         });
     }
 
-    // 2. WideIPTV Bluetier Direct Hardware Broadcast (native MPEG-TS DIRECT-PIPE, 0ms unwrapping)
-    if (wideSlug) {
+    // 2. WideIPTV Direct Hardware Broadcast (H.264 feeds placed high for instant universal MSE video playback)
+    if (wideSlug && !wideIsHevc && !widePreferredFirst) {
         finalOrderedStreams.push({
             label: `${ch.shortName} (Server ${finalOrderedStreams.length + 1} — WideIPTV Bluetier 1080p 50fps)`,
             url: `https://wideiptv.top/player/${wideSlug}/index.m3u8`,
@@ -4731,6 +4768,17 @@ for (const ch of CORE_SPORTS_CHANNELS) {
             quality: ch.quality || '1080p',
             language: ch.language,
             headers: TOSSEQUIP_HEADERS
+        });
+    }
+
+    // 5. HEVC-encoded WideIPTV backups placed after universal H.264 servers so browsers without HEVC MSE never hit audio-only
+    if (wideSlug && wideIsHevc) {
+        finalOrderedStreams.push({
+            label: `${ch.shortName} (Server ${finalOrderedStreams.length + 1} — WideIPTV HEVC 1080p Backup)`,
+            url: `https://wideiptv.top/player/${wideSlug}/index.m3u8`,
+            quality: ch.quality || '1080p',
+            language: ch.language,
+            headers: WIDEIPTV_HEADERS
         });
     }
 
@@ -5362,6 +5410,28 @@ async function fetchFreshCastTossEquipHlsUrl(
 
 let plusCdnCooldownUntil = 0;
 const deadCastStreamUntil = new Map<number, number>();
+const audioOnlyStreamUntil = new Map<string, number>();
+const verifiedVideoManifestAt = new Map<string, number>();
+const hevcStreamUrlSet = new Set<string>();
+
+function getAudioOnlyKeyForUrl(rawUrl: string): string {
+    const idMatch = rawUrl.match(/(?:stream-|premium)(\d+)/i);
+    if (idMatch?.[1]) return `id:${idMatch[1]}`;
+    return rawUrl.split('?')[0];
+}
+
+function isStreamAudioOnlyQuarantined(rawUrl: string): boolean {
+    const key = getAudioOnlyKeyForUrl(rawUrl);
+    return (audioOnlyStreamUntil.get(key) || 0) > Date.now() || (audioOnlyStreamUntil.get(rawUrl) || 0) > Date.now();
+}
+
+function markStreamAudioOnly(rawUrl: string, durationMs = 5 * 60 * 1000): void {
+    const until = Date.now() + durationMs;
+    const key = getAudioOnlyKeyForUrl(rawUrl);
+    audioOnlyStreamUntil.set(key, until);
+    audioOnlyStreamUntil.set(rawUrl, until);
+    verifiedVideoManifestAt.delete(rawUrl);
+}
 
 const STREAM_ID_TO_WIDEIPTV_SLUG: Record<number, string> = {
     31: 'skysportsmainevent',
@@ -5375,18 +5445,24 @@ const STREAM_ID_TO_WIDEIPTV_SLUG: Record<number, string> = {
     49: 'SPT1',
     60: 'ESPN',
     71: 'ELEVEN1',
-    91: 'beINAR2',
+    91: 'beINAR',
     92: 'beINAR2',
     93: 'beINAR3',
-    94: 'beINAR2',
-    95: 'beINAR3',
-    96: 'beINAR7',
+    94: 'beINAR4',
+    95: 'beINAR5',
+    96: 'beINAR6',
     97: 'beINAR7',
     98: 'beINAR8',
     99: 'beINAR9',
     116: 'BEINSPORT1FR',
     117: 'BEINSPORT2FR',
-    118: 'BEINSPORT3FR'
+    118: 'BEINSPORT3FR',
+    578: 'beINARNEWS',
+    671: 'SkyCinemaPremiereUK',
+    673: 'SkyCinemaHitsUK',
+    677: 'SkyCinemaActionUK',
+    679: 'SkyCinemaThrillerUK',
+    680: 'SkyCinemaDramaUK'
 };
 
 async function getPlusTimsSignedHlsUrl(
@@ -5558,19 +5634,24 @@ async function resolveDynamicManifestUrl(
     const castMatch = rawUrl.match(/dlstreams\.st\/cast\/stream-(\d+)\.(?:m3u8|php)/i);
     if (castMatch) {
         const streamId = Number(castMatch[1]);
+        const isAudioOnlyId = (audioOnlyStreamUntil.get(`id:${streamId}`) || 0) > Date.now();
+        if (isAudioOnlyId) {
+            const fb = await resolveFallbackByStreamId(streamId, true, true);
+            if (fb) return fb;
+        }
         const isCastDead = (deadCastStreamUntil.get(streamId) || 0) > Date.now();
         if (forceRefreshToken || isCastDead) {
             if (forceRefreshToken) {
                 deadCastStreamUntil.set(streamId, Date.now() + 5 * 60 * 1000);
             }
-            const fb = await resolveFallbackByStreamId(streamId, true, false);
+            const fb = await resolveFallbackByStreamId(streamId, true, isAudioOnlyId);
             if (fb) return fb;
         }
         const resolvedCast = await getCastTossEquipSignedHlsUrl(streamId, forceRefreshToken);
         if (resolvedCast?.signedUrl) {
             return { url: resolvedCast.signedUrl, headers: { ...mergedHeaders, ...resolvedCast.headers } };
         }
-        const fb = await resolveFallbackByStreamId(streamId, true, false);
+        const fb = await resolveFallbackByStreamId(streamId, true, isAudioOnlyId);
         if (fb) return fb;
         Object.assign(mergedHeaders, TOSSEQUIP_HEADERS);
         return { url: rawUrl, headers: mergedHeaders };
@@ -5584,17 +5665,22 @@ async function resolveDynamicManifestUrl(
     const plusMatch = rawUrl.match(/dlstreams\.st\/plus\/stream-(\d+)\.(?:m3u8|php)/i);
     if (plusMatch) {
         const streamId = Number(plusMatch[1]);
+        const isAudioOnlyId = (audioOnlyStreamUntil.get(`id:${streamId}`) || 0) > Date.now();
+        if (isAudioOnlyId) {
+            const fb = await resolveFallbackByStreamId(streamId, true, true);
+            if (fb) return fb;
+        }
         if (forceRefreshToken) {
             plusCdnCooldownUntil = Date.now() + 90 * 1000;
             plusSignedHlsCache.delete(streamId);
-            const fb = await resolveFallbackByStreamId(streamId, false, true);
+            const fb = await resolveFallbackByStreamId(streamId, isAudioOnlyId, true);
             if (fb) return fb;
         }
         const resolvedPlus = await getPlusTimsSignedHlsUrl(streamId, false);
         if (resolvedPlus?.signedUrl) {
             return { url: resolvedPlus.signedUrl, headers: { ...mergedHeaders, ...resolvedPlus.headers } };
         }
-        const fb = await resolveFallbackByStreamId(streamId, false, true);
+        const fb = await resolveFallbackByStreamId(streamId, isAudioOnlyId, true);
         if (fb) return fb;
         Object.assign(mergedHeaders, EHGEMBXE_HEADERS);
         return { url: rawUrl, headers: mergedHeaders };
@@ -5609,6 +5695,11 @@ async function resolveDynamicManifestUrl(
     if (edgeMatch) {
         const slug = edgeMatch[1].toLowerCase();
         const streamId = Number(edgeMatch[2]);
+        const isAudioOnlyId = (audioOnlyStreamUntil.get(`id:${streamId}`) || 0) > Date.now();
+        if (isAudioOnlyId) {
+            const fb = await resolveFallbackByStreamId(streamId, true, true);
+            if (fb) return fb;
+        }
         if (!forceRefreshToken) {
             const token = await getEdgePlaylistToken(slug, false);
             if (token) {
@@ -5619,7 +5710,7 @@ async function resolveDynamicManifestUrl(
                 return { url: finalUrl, headers: mergedHeaders, edgeSlug: slug };
             }
         }
-        const fb = await resolveFallbackByStreamId(streamId, false, false);
+        const fb = await resolveFallbackByStreamId(streamId, isAudioOnlyId, isAudioOnlyId);
         if (fb) return fb;
         Object.assign(mergedHeaders, DEMBED_HEADERS);
         const edgeBase = await getActiveEdgeCdnBase(false);
@@ -5628,7 +5719,7 @@ async function resolveDynamicManifestUrl(
 
     const wideMatch =
         rawUrl.match(/wideiptv\.top\/player\/([A-Za-z0-9_-]+)\/index\.m3u8/i) ||
-        rawUrl.match(/(?:cdn\.wideiptv\.top|[a-z0-9.-]*bluetier\.top)\/([A-Za-z0-9_-]+)\/(?:index\.m3u8|tracks-v1a1\/mono\.m3u8)/i);
+        rawUrl.match(/(?:cdn\.wideiptv\.top|[a-z0-9.-]*bluetier\.top|cdn\.hdm1\.net)\/([A-Za-z0-9_-]+)\/(?:index\.m3u8|tracks-v1a1\/mono\.m3u8)/i);
     if (wideMatch) {
         const slug = wideMatch[1];
         Object.assign(mergedHeaders, WIDEIPTV_HEADERS);
@@ -5639,8 +5730,8 @@ async function resolveDynamicManifestUrl(
         return { url: rawUrl, headers: mergedHeaders };
     }
 
-    // Handle token expiration on Bluetier / cdn.wideiptv.top .ts segments when retrying a 403 segment
-    const wideSegMatch = rawUrl.match(/(?:cdn\.wideiptv\.top|[a-z0-9.-]*bluetier\.top)\/([A-Za-z0-9_-]+)\/tracks-v1a1\/.+\.ts/i);
+    // Handle token expiration on Bluetier / cdn.wideiptv.top / cdn.hdm1.net .ts segments when retrying a 403/404 segment
+    const wideSegMatch = rawUrl.match(/(?:cdn\.wideiptv\.top|[a-z0-9.-]*bluetier\.top|cdn\.hdm1\.net)\/([A-Za-z0-9_-]+)\/tracks-v1a1\/.+\.ts/i);
     if (wideSegMatch) {
         const slug = wideSegMatch[1];
         Object.assign(mergedHeaders, WIDEIPTV_HEADERS);
@@ -5701,7 +5792,7 @@ async function fetchUpstreamWithRetry(
     let lastStatus = 0;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const isDynamicWide = /wideiptv|bluetier/i.test(rawUrl);
+        const isDynamicWide = /wideiptv|bluetier|cdn\.hdm1\.net/i.test(rawUrl);
         const forceRefreshToken =
             attempt > 0 && (lastStatus === 401 || lastStatus === 403 || (lastStatus === 404 && isDynamicWide));
         const resolved = await resolveDynamicManifestUrl(rawUrl, headers, forceRefreshToken);
@@ -5775,7 +5866,7 @@ async function fetchUpstreamBufferWithRetry(
     let lastStatus = 502;
     let lastResolvedUrl = rawUrl;
     let lastResolvedHeaders: Record<string, string> = headers || {};
-    const isDynamicWide = /wideiptv|bluetier|dlstreams\.st\/(cast|plus)\/|edge\.[a-z0-9.-]+\/premium/i.test(rawUrl);
+    const isDynamicWide = /wideiptv|bluetier|cdn\.hdm1\.net|dlstreams\.st\/(cast|plus)\/|edge\.[a-z0-9.-]+\/premium/i.test(rawUrl);
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const forceRefreshToken =
@@ -6521,9 +6612,120 @@ function recordStreamHealthResult(
     return state;
 }
 
+export interface MpegTsVideoAnalysis {
+    validTs: boolean;
+    pmtParsed: boolean;
+    videoPid: number;
+    videoCodec: 'h264' | 'hevc' | 'mpeg' | null;
+    videoPackets: number;
+    audioPackets: number;
+    audioOnly: boolean;
+    segmentBroken?: boolean;
+    httpStatus?: number;
+}
+
+/**
+ * Fast pure-Node binary MPEG-TS PAT/PMT + elementary stream packet counter (<0.3ms).
+ * Detects upstream transponders whose PMT still announces H.264/HEVC while sending zero video frames (audio-only)
+ * and identifies HEVC (0x24) vs H.264 (0x1B) video streams.
+ */
+export function analyzeMpegTsBuffer(buf: Buffer): MpegTsVideoAnalysis {
+    let start = 0;
+    while (start + 376 <= buf.length) {
+        if (buf[start] === 0x47 && buf[start + 188] === 0x47 && buf[start + 376] === 0x47) break;
+        start++;
+    }
+    if (start + 188 > buf.length || buf[start] !== 0x47) {
+        return { validTs: false, pmtParsed: false, videoPid: -1, videoCodec: null, videoPackets: 0, audioPackets: 0, audioOnly: false };
+    }
+
+    let pmtPid = -1;
+    let videoPid = -1;
+    let videoCodec: 'h264' | 'hevc' | 'mpeg' | null = null;
+    const audioPids = new Set<number>();
+    const pidPayloads = new Map<number, number>();
+    let pmtParsed = false;
+
+    for (let off = start; off + 188 <= buf.length; off += 188) {
+        if (buf[off] !== 0x47) continue;
+        const pid = ((buf[off + 1] & 0x1f) << 8) | buf[off + 2];
+        if (pid === 0x1fff) continue;
+        const pusi = (buf[off + 1] & 0x40) !== 0;
+        const afc = (buf[off + 3] >> 4) & 0x03;
+        if (afc !== 1 && afc !== 3) continue;
+        let pOff = off + 4;
+        if (afc === 3) pOff += 1 + buf[pOff];
+        if (pOff >= off + 188) continue;
+
+        pidPayloads.set(pid, (pidPayloads.get(pid) || 0) + 1);
+
+        if (pid === 0 && pmtPid < 0 && pusi && pOff < off + 188) {
+            const ptr = buf[pOff];
+            const sec = pOff + 1 + ptr;
+            if (sec + 12 <= off + 188 && buf[sec] === 0x00) {
+                const secLen = ((buf[sec + 1] & 0x0f) << 8) | buf[sec + 2];
+                const end = Math.min(off + 188, sec + 3 + secLen - 4);
+                for (let i = sec + 8; i + 4 <= end; i += 4) {
+                    const prog = (buf[i] << 8) | buf[i + 1];
+                    const pPid = ((buf[i + 2] & 0x1f) << 8) | buf[i + 3];
+                    if (prog !== 0) {
+                        pmtPid = pPid;
+                        break;
+                    }
+                }
+            }
+        } else if (pid === pmtPid && !pmtParsed && pusi && pOff < off + 188) {
+            const ptr = buf[pOff];
+            const sec = pOff + 1 + ptr;
+            if (sec + 12 <= off + 188 && buf[sec] === 0x02) {
+                pmtParsed = true;
+                const secLen = ((buf[sec + 1] & 0x0f) << 8) | buf[sec + 2];
+                const progInfoLen = ((buf[sec + 10] & 0x0f) << 8) | buf[sec + 11];
+                let pos = sec + 12 + progInfoLen;
+                const end = Math.min(off + 188, sec + 3 + secLen - 4);
+                while (pos + 5 <= end) {
+                    const st = buf[pos];
+                    const ePid = ((buf[pos + 1] & 0x1f) << 8) | buf[pos + 2];
+                    const esLen = ((buf[pos + 3] & 0x0f) << 8) | buf[pos + 4];
+                    if (st === 0x1b) {
+                        videoPid = ePid;
+                        videoCodec = 'h264';
+                    } else if (st === 0x24) {
+                        videoPid = ePid;
+                        videoCodec = 'hevc';
+                    } else if (st === 0x01 || st === 0x02 || st === 0x10) {
+                        videoPid = ePid;
+                        videoCodec = 'mpeg';
+                    } else if (st === 0x03 || st === 0x04 || st === 0x0f || st === 0x11 || st === 0x81 || st === 0x87 || st === 0x06) {
+                        audioPids.add(ePid);
+                    }
+                    pos += 5 + esLen;
+                }
+            }
+        }
+    }
+
+    const videoPackets = videoPid >= 0 ? pidPayloads.get(videoPid) || 0 : 0;
+    let audioPackets = 0;
+    for (const ap of audioPids) {
+        audioPackets += pidPayloads.get(ap) || 0;
+    }
+    const audioOnly = pmtParsed && (videoPid < 0 || (videoPackets < 5 && audioPackets >= 8));
+
+    return {
+        validTs: true,
+        pmtParsed,
+        videoPid,
+        videoCodec,
+        videoPackets,
+        audioPackets,
+        audioOnly
+    };
+}
+
 /**
  * Inspects an unwrapped 188-byte MPEG-TS segment buffer to verify sync bytes (0x47),
- * estimate bitrate, and extract the real DVB Service Description Table (SDT PID 0x0011) service/provider name.
+ * verify active video frames, estimate bitrate, and extract DVB SDT service/provider names.
  */
 export function inspectMpegTsSegment(buf: Buffer, sourceUrl?: string): MpegTsInspectionInfo {
     if (sourceUrl) {
@@ -6534,6 +6736,7 @@ export function inspectMpegTsSegment(buf: Buffer, sourceUrl?: string): MpegTsIns
     }
     const packetCount = Math.floor(buf.length / 188);
     const syncValid = buf.length >= 188 && buf[0] === 0x47 && (buf.length < 376 || buf[188] === 0x47);
+    const tsAnalysis = syncValid ? analyzeMpegTsBuffer(buf) : null;
     let serviceName: string | undefined;
     let providerName: string | undefined;
 
@@ -6601,6 +6804,10 @@ export function inspectMpegTsSegment(buf: Buffer, sourceUrl?: string): MpegTsIns
         packetCount,
         serviceName,
         providerName,
+        videoCodec: tsAnalysis?.videoCodec,
+        videoPackets: tsAnalysis?.videoPackets,
+        audioPackets: tsAnalysis?.audioPackets,
+        audioOnly: tsAnalysis?.audioOnly,
         estimatedBitrateKbps,
         inspectedAt: new Date().toISOString()
     };
@@ -6609,6 +6816,141 @@ export function inspectMpegTsSegment(buf: Buffer, sourceUrl?: string): MpegTsIns
         streamInspectionRegistry.set(sourceUrl, info);
     }
     return info;
+}
+
+/**
+ * Peeks at a media playlist's live segment to confirm active video packets (rejects upstream audio-only transponders).
+ */
+async function verifyHlsMediaPlaylistHasVideo(
+    rawM3UText: string,
+    manifestBaseUrl: string,
+    headers?: Record<string, string>,
+    canonicalSourceUrl?: string
+): Promise<MpegTsVideoAnalysis | null> {
+    try {
+        const segLines = rawM3UText
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l.length > 0 && !l.startsWith('#'));
+        if (segLines.length === 0) return null;
+
+        const candidates =
+            segLines.length >= 2
+                ? [segLines[segLines.length - 1], segLines[segLines.length - 2]]
+                : [segLines[segLines.length - 1]];
+
+        let lastStatus = 0;
+        for (const targetSegRel of candidates) {
+            const segUrl = new URL(targetSegRel, manifestBaseUrl).toString();
+            if (/\.m4s(\?|$)|\.mp4(\?|$)|\.m3u8(\?|$)/i.test(segUrl)) {
+                return null;
+            }
+
+            const isDisguised = /tiktokcdn/i.test(segUrl) || /\.image(\?|$)/i.test(segUrl);
+            if (isDisguised) {
+                const cacheKey = getSegmentCacheKey(segUrl);
+                const cached = unwrappedSegmentCache.get(cacheKey);
+                let tsBuf: Buffer | null = cached?.buffer || null;
+                if (!tsBuf) {
+                    const { buffer, ok, status } = await fetchUpstreamBufferWithRetry(segUrl, headers, {
+                        maxAttempts: 1,
+                        stallTimeoutMs: 2200,
+                        timeoutMs: 3200
+                    });
+                    if (!ok || buffer.length < 188) {
+                        lastStatus = status || 502;
+                        continue;
+                    }
+                    tsBuf = await unwrapLiveTsSegmentAsync(buffer);
+                    if (tsBuf.length >= 188 && tsBuf[0] === 0x47) {
+                        const preCheck = analyzeMpegTsBuffer(tsBuf);
+                        if (!preCheck.audioOnly) {
+                            setCachedSegment(segUrl, tsBuf, 'video/mp2t');
+                        }
+                    }
+                }
+                if (!tsBuf || tsBuf.length < 188) {
+                    lastStatus = 502;
+                    continue;
+                }
+                const analysis = analyzeMpegTsBuffer(tsBuf);
+                if (canonicalSourceUrl && analysis.validTs && analysis.pmtParsed) {
+                    inspectMpegTsSegment(tsBuf, canonicalSourceUrl);
+                }
+                return analysis;
+            }
+
+            // Native .ts stream: read just up to 64KB (PAT + PMT + ~340 TS packets) to classify in <250ms
+            const resolvedSeg = await resolveDynamicManifestUrl(segUrl, headers, false);
+            const controller = new AbortController();
+            const timer = setTimeout(() => {
+                try {
+                    controller.abort();
+                } catch {}
+            }, 2500);
+            try {
+                const res = await fetch(resolvedSeg.url, {
+                    method: 'GET',
+                    headers: {
+                        ...resolvedSeg.headers,
+                        Range: 'bytes=0-65535'
+                    },
+                    redirect: 'follow',
+                    signal: controller.signal
+                });
+                if (!res.ok || !res.body) {
+                    lastStatus = res.status || 502;
+                    continue;
+                }
+                const reader = res.body.getReader();
+                const chunks: Uint8Array[] = [];
+                let totalLen = 0;
+                while (totalLen < 65536) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    if (value && value.byteLength > 0) {
+                        chunks.push(value);
+                        totalLen += value.byteLength;
+                    }
+                }
+                try {
+                    await reader.cancel();
+                } catch {}
+                const sampleBuf = Buffer.concat(chunks, Math.min(totalLen, 65536));
+                if (sampleBuf.length < 188) {
+                    lastStatus = 502;
+                    continue;
+                }
+                const analysis = analyzeMpegTsBuffer(sampleBuf);
+                if (canonicalSourceUrl && analysis.validTs && analysis.pmtParsed) {
+                    inspectMpegTsSegment(sampleBuf, canonicalSourceUrl);
+                }
+                return analysis;
+            } catch {
+                lastStatus = 502;
+                continue;
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
+        if (lastStatus >= 400 || lastStatus === 0) {
+            return {
+                validTs: false,
+                pmtParsed: false,
+                videoPid: -1,
+                videoCodec: null,
+                videoPackets: 0,
+                audioPackets: 0,
+                audioOnly: false,
+                segmentBroken: true,
+                httpStatus: lastStatus || 502
+            };
+        }
+        return null;
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -7248,9 +7590,9 @@ const UPSTREAM_DIRECTORY_SOURCES = [
 ];
 
 // Transponders 614-618 are dead ("unknown channel"), 619-621 are hijacked by Spanish DSports (Directv Sports),
-// and 90, 491, 492, 493 are dead 404 transponders on both Edge and Cast.
+// and 491, 492, 493 are dead 404 transponders on both Edge and Cast.
 const PERMANENTLY_QUARANTINED_SSC_TRANSPONDERS = new Set<number>([
-    90, 491, 492, 493, 614, 615, 616, 617, 618, 619, 620, 621
+    491, 492, 493, 614, 615, 616, 617, 618, 619, 620, 621
 ]);
 
 const upstreamDirectoryIdToName = new Map<number, string>();
@@ -8564,7 +8906,15 @@ export async function resolveChannelStreams(
 
         for (let index = 0; index < candidateStreams.length; index++) {
             const item = candidateStreams[index];
-            if (index >= curatedCount) {
+            if (isStreamAudioOnlyQuarantined(item.url)) {
+                const hState = getOrCreateHealthState(item.url, channel.id);
+                probeResults.push({
+                    ok: false,
+                    latencyMs: 0,
+                    healthScore: Math.min(20, hState.healthScore),
+                    circuitState: 'OPEN'
+                });
+            } else if (index >= curatedCount) {
                 const res = await probeStreamLiveness(
                     item.url,
                     item.headers,
@@ -8680,10 +9030,17 @@ export async function resolveChannelStreams(
             return { sourceObj, index };
         });
 
-    // Prioritize verified working streams: sort by circuit state (CLOSED first), curated priority, and health score
+    // Prioritize verified working H.264 streams: sort H.264 before HEVC, then curated priority & health score
     const verifiedStreams = probed
         .filter((item) => item.sourceObj.verified)
         .sort((a, b) => {
+            const aIsHevc =
+                a.sourceObj.streamInfo?.videoCodec === 'hevc' || hevcStreamUrlSet.has(a.sourceObj.rawUrl);
+            const bIsHevc =
+                b.sourceObj.streamInfo?.videoCodec === 'hevc' || hevcStreamUrlSet.has(b.sourceObj.rawUrl);
+            if (aIsHevc !== bIsHevc) {
+                return aIsHevc ? 1 : -1;
+            }
             const aCurated = a.index < curatedCount;
             const bCurated = b.index < curatedCount;
             if (aCurated && bCurated) {
@@ -10841,14 +11198,98 @@ export async function handleLiveHlsProxyRequest(
 
             const textPeek = buf.subarray(0, 16).toString('utf8').trim();
             if (textPeek.startsWith('#EXTM3U') || textPeek.startsWith('#EXT')) {
-                const rawM3UText = unsealEdgePlaylist(buf.toString('utf8'), finalResolvedUrl || parsed.url);
+                let effectiveM3UText = unsealEdgePlaylist(buf.toString('utf8'), finalResolvedUrl || parsed.url);
+                let effectiveBaseUrl = finalResolvedUrl;
+                let effectiveHeaders = resolvedHeaders || parsed.headers;
+
+                const isMasterPlaylist = effectiveM3UText.includes('#EXT-X-STREAM-INF');
+                if (!isMasterPlaylist) {
+                    const lastVerified = verifiedVideoManifestAt.get(parsed.url) || 0;
+                    if (Date.now() - lastVerified >= 90 * 1000) {
+                        const tsAnalysis = await verifyHlsMediaPlaylistHasVideo(
+                            effectiveM3UText,
+                            effectiveBaseUrl,
+                            effectiveHeaders,
+                            parsed.url
+                        );
+                        if (tsAnalysis && (tsAnalysis.segmentBroken || (tsAnalysis.validTs && tsAnalysis.pmtParsed))) {
+                            if (tsAnalysis.videoCodec === 'hevc') {
+                                hevcStreamUrlSet.add(parsed.url);
+                            }
+                            if (tsAnalysis.audioOnly || tsAnalysis.segmentBroken) {
+                                const failureReason = tsAnalysis.audioOnly
+                                    ? 'audio_only_no_video'
+                                    : `broken_segment_${tsAnalysis.httpStatus || 502}`;
+                                if (tsAnalysis.audioOnly) {
+                                    markStreamAudioOnly(parsed.url);
+                                }
+                                recordStreamHealthResult(
+                                    parsed.url,
+                                    false,
+                                    Date.now() - t0,
+                                    parsed.channelId,
+                                    failureReason
+                                );
+                                resolvedChannelCache.clear();
+                                lastGoodManifestCache.delete(manifestCacheKey);
+
+                                // Attempt immediate failover to mapped WideIPTV / alternate H.264 feed
+                                const fallbackTarget = await resolveDynamicManifestUrl(parsed.url, parsed.headers, true);
+                                const switchedHost =
+                                    fallbackTarget.url !== effectiveBaseUrl &&
+                                    !isStreamAudioOnlyQuarantined(fallbackTarget.url);
+                                if (switchedHost) {
+                                    const fbRes = await fetchUpstreamBufferWithRetry(
+                                        fallbackTarget.url,
+                                        fallbackTarget.headers,
+                                        {
+                                            maxAttempts: 2,
+                                            stallTimeoutMs: 4200,
+                                            timeoutMs: 8000
+                                        }
+                                    );
+                                    const fbPeek = fbRes.buffer.subarray(0, 16).toString('utf8').trim();
+                                    if (fbRes.ok && (fbPeek.startsWith('#EXTM3U') || fbPeek.startsWith('#EXT'))) {
+                                        effectiveM3UText = unsealEdgePlaylist(
+                                            fbRes.buffer.toString('utf8'),
+                                            fbRes.finalResolvedUrl || fallbackTarget.url
+                                        );
+                                        effectiveBaseUrl = fbRes.finalResolvedUrl;
+                                        effectiveHeaders = fbRes.resolvedHeaders || fallbackTarget.headers;
+                                    } else {
+                                        return reply
+                                            .code(502)
+                                            .header('Access-Control-Allow-Origin', '*')
+                                            .send({
+                                                error: tsAnalysis.audioOnly
+                                                    ? 'Upstream stream is audio-only (no video frames)'
+                                                    : 'Upstream stream segments failed verification'
+                                            });
+                                    }
+                                } else {
+                                    return reply
+                                        .code(502)
+                                        .header('Access-Control-Allow-Origin', '*')
+                                        .send({
+                                            error: tsAnalysis.audioOnly
+                                                ? 'Upstream stream is audio-only (no video frames)'
+                                                : 'Upstream stream segments failed verification'
+                                        });
+                                }
+                            } else {
+                                verifiedVideoManifestAt.set(parsed.url, Date.now());
+                            }
+                        }
+                    }
+                }
+
                 recordStreamHealthResult(parsed.url, true, Date.now() - t0, parsed.channelId);
 
                 const rewritten = rewriteLiveHlsManifest(
-                    rawM3UText,
-                    finalResolvedUrl,
+                    effectiveM3UText,
+                    effectiveBaseUrl,
                     publicBaseUrl,
-                    resolvedHeaders || parsed.headers,
+                    effectiveHeaders,
                     parsed.channelId
                 );
                 lastGoodManifestCache.set(manifestCacheKey, {
@@ -10920,6 +11361,21 @@ export async function handleLiveHlsProxyRequest(
             }
 
             const finalBuf = await unwrapLiveTsSegmentAsync(rawBuf);
+            if (finalBuf.length >= 188 && finalBuf[0] === 0x47) {
+                const segCheck = analyzeMpegTsBuffer(finalBuf);
+                if (segCheck.validTs && segCheck.pmtParsed && segCheck.audioOnly) {
+                    markStreamAudioOnly(parsed.url);
+                    recordStreamHealthResult(
+                        parsed.url,
+                        false,
+                        Date.now() - t0,
+                        parsed.channelId,
+                        'audio_only_no_video'
+                    );
+                    resolvedChannelCache.clear();
+                    throw new Error('audio_only_segment_rejected');
+                }
+            }
             const outType =
                 finalBuf.length >= 188 && finalBuf[0] === 0x47
                     ? 'video/mp2t'

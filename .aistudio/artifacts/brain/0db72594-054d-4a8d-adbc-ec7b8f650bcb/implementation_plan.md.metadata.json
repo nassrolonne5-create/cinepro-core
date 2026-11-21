@@ -1,6 +1,0 @@
-{
-  "summary": "Implementation plan for integrating StreamX (streamx.me) as a high-performance content provider in CinePro Core's Three-Pillar architecture, supporting both movies and TV series with multi-quality MP4/HLS streams and multi-language audio tracks.",
-  "updatedAt": "2026-10-13T15:12:54.038928962Z",
-  "requestFeedback": true,
-  "userFacing": true
-}

@@ -7,8 +7,13 @@ import type {
     Source,
     Subtitle
 } from '@omss/framework';
-import { vidnest } from 'kaizoku-core';
 import { getSourceType } from '../../utils/streamType.js';
+import {
+    getMediaSeasonEpisode,
+    isCleanEnglishStream,
+    resolveVidnestV2,
+    mergeProviderSources
+} from '../../utils/vidnestV2.js';
 
 export class IcefyProvider extends BaseProvider {
     readonly id = 'Icefy';
@@ -34,13 +39,11 @@ export class IcefyProvider extends BaseProvider {
         return this.getSources(media);
     }
 
-    private async getSources(media: ProviderMediaObject): Promise<ProviderResult> {
+    private async fetchNativeXpass(media: ProviderMediaObject): Promise<{ sources: Source[]; subtitles: Subtitle[] }> {
         const sources: Source[] = [];
         const subtitles: Subtitle[] = [];
+        const { season, episode } = getMediaSeasonEpisode(media);
 
-        // 1. Resolve via Icefy Player Engine (AES-256-GCM Decryption)
-        const season = Number((media as any).season || (media as any).s || 1);
-        const episode = Number((media as any).episode || (media as any).e || 1);
         try {
             const embedPath = media.type === 'tv'
                 ? `/e/tv/${media.tmdbId}/${season}/${episode}?autostart=true`
@@ -51,12 +54,36 @@ export class IcefyProvider extends BaseProvider {
                     'User-Agent': this.HEADERS['User-Agent'],
                     'Referer': `${this.EMBED_URL}/`
                 },
-                signal: AbortSignal.timeout(6000)
+                signal: AbortSignal.timeout(3500)
             });
 
             if (embedRes.ok) {
                 const embedHtml = await embedRes.text();
                 const dataUrlMatch = embedHtml.match(/var\s+dataUrl\s*=\s*"([^"]+)"/);
+                const buildId = embedHtml.match(/spv3-build-[a-z0-9-]+/i)?.[0] || this.DEFAULT_BUILD_ID;
+
+                const subPromise = (async () => {
+                    const subUrlMatch = embedHtml.match(/var\s+suburl\s*=\s*"([^"]+)"/);
+                    if (!subUrlMatch?.[1]) return;
+                    try {
+                        const subRes = await fetch(subUrlMatch[1], { signal: AbortSignal.timeout(2000) });
+                        if (subRes.ok) {
+                            const subJson = (await subRes.json()) as any[];
+                            if (Array.isArray(subJson)) {
+                                for (const sub of subJson) {
+                                    if (sub?.url && sub?.language) {
+                                        const fullSubUrl = sub.url.startsWith('http') ? sub.url : `https://sub.1x2.space${sub.url}`;
+                                        subtitles.push({
+                                            url: fullSubUrl,
+                                            label: sub.label || sub.language || 'English',
+                                            format: 'vtt'
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    } catch {}
+                })();
 
                 if (dataUrlMatch && dataUrlMatch[1]) {
                     const dataUrl = dataUrlMatch[1];
@@ -65,7 +92,7 @@ export class IcefyProvider extends BaseProvider {
                             'User-Agent': this.HEADERS['User-Agent'],
                             'Referer': `${this.BASE_URL}${embedPath}`
                         },
-                        signal: AbortSignal.timeout(6000)
+                        signal: AbortSignal.timeout(3200)
                     });
 
                     if (dataRes.ok) {
@@ -75,9 +102,8 @@ export class IcefyProvider extends BaseProvider {
                         const token = parsedDataUrl.searchParams.get('token');
 
                         if (token && encryptedText.length > 28) {
-                            const hashInput = `spv3-data-response|${this.DEFAULT_BUILD_ID}|${pathname}|${token}`;
-                            const keyHex = crypto.createHash('sha256').update(hashInput).digest('hex');
-                            const key = Buffer.from(keyHex, 'hex');
+                            const hashInput = `spv3-data-response|${buildId}|${pathname}|${token}`;
+                            const key = crypto.createHash('sha256').update(hashInput).digest();
 
                             let b64 = encryptedText.replace(/-/g, '+').replace(/_/g, '/');
                             while (b64.length % 4 !== 0) b64 += '=';
@@ -93,16 +119,10 @@ export class IcefyProvider extends BaseProvider {
                             const serverList = JSON.parse(decryptedStr);
 
                             if (Array.isArray(serverList)) {
-                                // Query the primary working streaming servers in parallel
+                                // Query top working streaming servers in parallel across TIK, VIP, FIL, WIS, BOX, FEB, ARA
                                 const targetServers = serverList.filter((s: any) =>
-                                    s?.url && (
-                                        s.name?.includes('TIK') ||
-                                        s.name?.includes('VIP') ||
-                                        s.name?.includes('WIS') ||
-                                        s.name?.includes('FIL') ||
-                                        s.name?.includes('ARA')
-                                    )
-                                ).slice(0, 5);
+                                    s?.url && /^(TIK|VIP|FIL|WIS|BOX|FEB|ARA)/i.test(String(s.name || ''))
+                                ).slice(0, 8);
 
                                 const plPromises = targetServers.map(async (srv: any) => {
                                     try {
@@ -111,12 +131,12 @@ export class IcefyProvider extends BaseProvider {
                                                 'User-Agent': this.HEADERS['User-Agent'],
                                                 'Referer': `${this.BASE_URL}${embedPath}`
                                             },
-                                            signal: AbortSignal.timeout(4000)
+                                            signal: AbortSignal.timeout(3200)
                                         });
                                         if (!plRes.ok) return null;
                                         const plData = (await plRes.json()) as any;
                                         const file = plData?.playlist?.[0]?.sources?.[0]?.file || plData?.sources?.[0]?.file || plData?.file;
-                                        if (file && typeof file === 'string') {
+                                        if (file && typeof file === 'string' && isCleanEnglishStream(file, srv.name)) {
                                             return {
                                                 serverName: srv.name || 'HD',
                                                 file
@@ -127,10 +147,13 @@ export class IcefyProvider extends BaseProvider {
                                 });
 
                                 const resolved = await Promise.allSettled(plPromises);
+                                const seen = new Set<string>();
                                 for (const r of resolved) {
                                     if (r.status === 'fulfilled' && r.value) {
                                         const { serverName, file } = r.value;
-                                        const isM3U8 = file.includes('.m3u8') || file.includes('master.txt') || file.includes('index.txt');
+                                        if (seen.has(file)) continue;
+                                        seen.add(file);
+                                        const isM3U8 = file.includes('.m3u8') || file.includes('master.txt') || file.includes('index.txt') || file.includes('/playlist/') || file.includes('/proxy2/');
                                         const streamHeaders = {
                                             'User-Agent': this.HEADERS['User-Agent'],
                                             'Referer': `${this.BASE_URL}/`
@@ -156,54 +179,36 @@ export class IcefyProvider extends BaseProvider {
                     }
                 }
 
-                // Subtitles
-                const subUrlMatch = embedHtml.match(/var\s+suburl\s*=\s*"([^"]+)"/);
-                if (subUrlMatch && subUrlMatch[1]) {
-                    try {
-                        const subRes = await fetch(subUrlMatch[1], { signal: AbortSignal.timeout(2500) });
-                        if (subRes.ok) {
-                            const subJson = (await subRes.json()) as any[];
-                            if (Array.isArray(subJson)) {
-                                for (const sub of subJson) {
-                                    if (sub?.url && sub?.language) {
-                                        const fullSubUrl = sub.url.startsWith('http') ? sub.url : `https://sub.1x2.space${sub.url}`;
-                                        subtitles.push({
-                                            url: fullSubUrl,
-                                            label: sub.label || sub.language || 'English',
-                                            format: 'vtt'
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    } catch {}
-                }
+                await Promise.race([subPromise, new Promise((r) => setTimeout(r, 800))]);
             }
         } catch {}
 
-        // 2. Also resolve VidNest v2 (Icefy 4K & Icefy Cloud) to maximize server availability
-        try {
-            const { resolveVidnestV2, mergeProviderSources } = await import('../../utils/vidnestV2.js');
-            const v2 = await resolveVidnestV2(
+        return { sources, subtitles };
+    }
+
+    private async getSources(media: ProviderMediaObject): Promise<ProviderResult> {
+        // Run native play.xpass.top decryption in parallel with verified secondary backends
+        const [nativeRes, v2Res] = await Promise.all([
+            this.fetchNativeXpass(media).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
+            resolveVidnestV2(
                 media,
                 this.id.toLowerCase(),
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Icefy 4K', path: 'flixhq' },
-                    { name: 'Icefy Cloud', path: 'nextgencloudfabric' }
+                    { name: 'Icefy Lamda', path: 'ophim' },
+                    { name: 'Icefy Prime', path: 'rpmvid' }
                 ],
-                2800
-            );
-            const merged = mergeProviderSources(sources, v2.sources);
-            return {
-                sources: merged,
-                subtitles: subtitles.length > 0 ? subtitles : v2.subtitles,
-                diagnostics: []
-            };
-        } catch {}
+                2600
+            ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] }))
+        ]);
 
-        return { sources, subtitles, diagnostics: [] };
+        const merged = mergeProviderSources(nativeRes.sources, v2Res.sources);
+        return {
+            sources: merged,
+            subtitles: nativeRes.subtitles.length > 0 ? nativeRes.subtitles : v2Res.subtitles,
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

@@ -2,13 +2,15 @@ import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
-    ProviderResult
+    ProviderResult,
+    Source,
+    Subtitle
 } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
     resolveVidupNative,
+    resolveCinejoyNative,
     resolveVidnestV2,
-    resolveRiveStreamClean,
     mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
@@ -30,7 +32,7 @@ export class MappleProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6000)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -39,7 +41,7 @@ export class MappleProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6000)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -47,13 +49,20 @@ export class MappleProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [nativeSettled, v2Settled, riveSettled] = await Promise.allSettled([
+        const [vidupSettled, cjSettled, v2Settled] = await Promise.allSettled([
             resolveVidupNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3200
+                4800
+            ),
+            resolveCinejoyNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4200
             ),
             resolveVidnestV2(
                 media,
@@ -61,29 +70,23 @@ export class MappleProvider extends BaseProvider {
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Mapple 4K', path: 'flixhq' },
-                    { name: 'Mapple Cloud', path: 'nextgencloudfabric' }
+                    { name: 'Mapple Lamda', path: 'ophim' },
+                    { name: 'Mapple Prime', path: 'rpmvid' }
                 ],
-                3200
-            ),
-            resolveRiveStreamClean(
-                media,
-                this.id,
-                this.name,
-                (u, h) => this.createProxyUrl(u, h),
-                3000
+                2600
             )
         ]);
 
-        const nativeSources = nativeSettled.status === 'fulfilled' ? nativeSettled.value.sources : [];
-        const nativeSubs = nativeSettled.status === 'fulfilled' ? nativeSettled.value.subtitles : [];
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
+        const vidupSources = vidupSettled.status === 'fulfilled' ? vidupSettled.value.sources : ([] as Source[]);
+        const vidupSubs = vidupSettled.status === 'fulfilled' ? vidupSettled.value.subtitles : ([] as Subtitle[]);
+        const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : ([] as Source[]);
+        const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : ([] as Subtitle[]);
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
 
         return {
-            sources: mergeProviderSources(nativeSources, v2Sources, riveSources),
-            subtitles: [...nativeSubs, ...v2Subs],
+            sources: mergeProviderSources(vidupSources, cjSources, v2Sources),
+            subtitles: [...vidupSubs, ...cjSubs, ...v2Subs],
             diagnostics: []
         };
     }

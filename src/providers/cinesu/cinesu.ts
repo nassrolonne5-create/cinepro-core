@@ -3,11 +3,12 @@ import type {
     ProviderCapabilities,
     ProviderMediaObject,
     ProviderResult,
-    Source
+    Source,
+    Subtitle
 } from '@omss/framework';
-import { trendimovies } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
+    resolveHexaNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -27,7 +28,7 @@ export class CinesuProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -36,21 +37,21 @@ export class CinesuProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const { season, episode } = getMediaSeasonEpisode(media);
+        getMediaSeasonEpisode(media);
 
-        const [riveSettled, v2Settled, trendiSettled] = await Promise.allSettled([
-            resolveRiveStreamClean(
+        const [hexaSettled, v2Settled, riveSettled] = await Promise.allSettled([
+            resolveHexaNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3200
+                4200
             ),
             resolveVidnestV2(
                 media,
@@ -58,47 +59,27 @@ export class CinesuProvider extends BaseProvider {
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Prime HD', path: 'flixhq' },
-                    { name: 'Mirror Cloud', path: 'nextgencloudfabric' }
+                    { name: 'Prime Lamda', path: 'ophim' },
+                    { name: 'Mirror MP4', path: 'moviesapi' }
                 ],
-                3200
+                2600
             ),
-            (async () => {
-                try {
-                    const downloads: any = await Promise.race([
-                        (trendimovies as any).getDownloads(media.tmdbId, media.type, season, episode),
-                        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2600))
-                    ]);
-                    if (Array.isArray(downloads) && downloads.length > 0) {
-                        return downloads
-                            .filter((l: any) => l?.url && l.active !== false)
-                            .map((l: any) => {
-                                const q = l.quality || '1080p';
-                                return {
-                                    url: l.url,
-                                    quality: q,
-                                    type: l.url.includes('.m3u8') ? 'hls' : 'mp4',
-                                    server: `Direct ${q}`,
-                                    audioTracks: [{ language: 'en', label: 'English' }],
-                                    provider: {
-                                        name: `${this.name} (Direct ${q})`,
-                                        id: `${this.id}-direct-${q.toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                                    }
-                                } as Source;
-                            });
-                    }
-                } catch {}
-                return [] as Source[];
-            })()
+            resolveRiveStreamClean(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2600
+            )
         ]);
 
-        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-        const trendiSources = trendiSettled.status === 'fulfilled' ? trendiSettled.value : [];
+        const hexaSources = hexaSettled.status === 'fulfilled' ? hexaSettled.value.sources : ([] as Source[]);
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
+        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : ([] as Source[]);
 
         return {
-            sources: mergeProviderSources(trendiSources, v2Sources, riveSources),
+            sources: mergeProviderSources(hexaSources, v2Sources, riveSources),
             subtitles: v2Subs,
             diagnostics: []
         };

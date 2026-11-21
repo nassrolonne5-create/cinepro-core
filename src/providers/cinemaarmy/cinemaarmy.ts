@@ -4,8 +4,16 @@ import type {
     ProviderCapabilities,
     ProviderMediaObject,
     ProviderResult,
-    Source
+    Source,
+    Subtitle
 } from '@omss/framework';
+import {
+    getMediaSeasonEpisode,
+    resolveCinejoyNative,
+    resolveVidupNative,
+    resolveVidnestV2,
+    mergeProviderSources
+} from '../../utils/vidnestV2.js';
 
 const HMAC_SECRET = 'a2cfc9eaa2a3690b5d4f6b5f958dbdeae52a097283d375bd253ee7c7062524f5';
 const XOR_KEY = 'f16a6b92fcd6eed3e9476297f893f2505c32f79bc6efef9b6c95496aa5914548';
@@ -55,7 +63,6 @@ export class CinemaArmyProvider extends BaseProvider {
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         try {
-            const { getMediaSeasonEpisode, resolveVidnestV2, resolveRiveStreamClean, mergeProviderSources } = await import('../../utils/vidnestV2.js');
             const { season, episode } = getMediaSeasonEpisode(media);
             const tmdbId = media.tmdbId;
             const token = generateStreamToken(tmdbId);
@@ -63,12 +70,10 @@ export class CinemaArmyProvider extends BaseProvider {
 
             const targets = isTv ? [
                 { name: 'Baker', method: 'POST', endpoint: `/cookiebakers/tv/${tmdbId}/${season}/${episode}` },
-                { name: 'TCloud', method: 'GET', endpoint: `/tcloud/tv/${tmdbId}/${season}/${episode}` },
                 { name: 'IPCloud', method: 'GET', endpoint: `/ipcloud/tv/${tmdbId}/${season}/${episode}` },
                 { name: 'DCloud', method: 'GET', endpoint: `/dcloud/tv/${tmdbId}/${season}/${episode}` }
             ] : [
                 { name: 'Baker', method: 'POST', endpoint: `/cookiebakers/movie/${tmdbId}` },
-                { name: 'TCloud', method: 'GET', endpoint: `/tcloud/movie/${tmdbId}` },
                 { name: 'IPCloud', method: 'GET', endpoint: `/ipcloud/movie/${tmdbId}` },
                 { name: 'DCloud', method: 'GET', endpoint: `/dcloud/movie/${tmdbId}` }
             ];
@@ -88,7 +93,7 @@ export class CinemaArmyProvider extends BaseProvider {
                                 'X-Stream-Token': token,
                                 'Referer': referer
                             },
-                            signal: AbortSignal.timeout(2400)
+                            signal: AbortSignal.timeout(1800)
                         });
                         if (!res.ok) return null;
                         const json = (await res.json()) as any;
@@ -121,35 +126,44 @@ export class CinemaArmyProvider extends BaseProvider {
                 return list;
             })();
 
-            const [nativeSettled, v2Settled, riveSettled] = await Promise.allSettled([
+            const [nativeSettled, cjSettled, vidupSettled, v2Settled] = await Promise.allSettled([
                 nativeTask,
+                resolveCinejoyNative(
+                    media,
+                    this.id,
+                    this.name,
+                    (u, h) => this.createProxyUrl(u, h),
+                    4200
+                ),
+                resolveVidupNative(
+                    media,
+                    this.id,
+                    this.name,
+                    (u, h) => this.createProxyUrl(u, h),
+                    4600
+                ),
                 resolveVidnestV2(
                     media,
                     this.id,
                     this.name,
                     (u, h) => this.createProxyUrl(u, h),
                     [
-                        { name: 'Army 4K', path: 'flixhq' },
-                        { name: 'Army Cloud', path: 'nextgencloudfabric' }
+                        { name: 'Army Lamda', path: 'ophim' },
+                        { name: 'Army MP4', path: 'moviesapi' }
                     ],
-                    2800
-                ),
-                resolveRiveStreamClean(
-                    media,
-                    this.id,
-                    this.name,
-                    (u, h) => this.createProxyUrl(u, h),
-                    2800
+                    2400
                 )
             ]);
 
-            const nativeSources = nativeSettled.status === 'fulfilled' ? nativeSettled.value : [];
-            const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-            const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-            const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
+            const nativeSources = nativeSettled.status === 'fulfilled' ? nativeSettled.value : ([] as Source[]);
+            const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : ([] as Source[]);
+            const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : ([] as Subtitle[]);
+            const vidupSources = vidupSettled.status === 'fulfilled' ? vidupSettled.value.sources : ([] as Source[]);
+            const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
+            const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
 
-            const sources = mergeProviderSources(nativeSources, v2Sources, riveSources);
-            return { sources, subtitles: v2Subs, diagnostics: [] };
+            const sources = mergeProviderSources(nativeSources, cjSources, vidupSources, v2Sources);
+            return { sources, subtitles: [...cjSubs, ...v2Subs], diagnostics: [] };
         } catch {
             return { sources: [], subtitles: [], diagnostics: [] };
         }

@@ -40,7 +40,7 @@ export class VidrockProvider extends BaseProvider {
             try {
                 const data: any = await Promise.race([
                     vidrock.fetchSources(media.tmdbId, media.type, season, episode),
-                    timeout(3000)
+                    timeout(3500)
                 ]);
                 const headers = data?.headers || {};
 
@@ -71,10 +71,10 @@ export class VidrockProvider extends BaseProvider {
             this.name,
             (u, h) => this.createProxyUrl(u, h),
             [
-                { name: 'Atlas HD', path: 'flixhq' },
-                { name: 'Orion Cloud', path: 'nextgencloudfabric' }
+                { name: 'Atlas Lamda', path: 'ophim' },
+                { name: 'Orion Prime', path: 'rpmvid' }
             ],
-            2800
+            2400
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const [nativeSources, v2] = await Promise.all([nativeTask, v2Task]);

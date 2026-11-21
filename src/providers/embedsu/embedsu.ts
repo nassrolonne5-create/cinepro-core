@@ -3,13 +3,15 @@ import type {
     ProviderCapabilities,
     ProviderMediaObject,
     ProviderResult,
-    Source
+    Source,
+    Subtitle
 } from '@omss/framework';
-import { trendimovies } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
+    resolveVidlinkNative,
+    resolveHexaNative,
     resolveVidnestV2,
-    resolveRiveStreamClean
+    mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
 export class EmbedSuProvider extends BaseProvider {
@@ -29,7 +31,7 @@ export class EmbedSuProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -38,67 +40,53 @@ export class EmbedSuProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const { season, episode } = getMediaSeasonEpisode(media);
+        getMediaSeasonEpisode(media);
 
-        // 1. VidNest v2 (Viper HD & Astra Cloud)
-        const v2 = await resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'Viper HD', path: 'flixhq' },
-                { name: 'Astra Cloud', path: 'nextgencloudfabric' }
-            ],
-            3200
-        );
-        if (v2.sources.length > 0) {
-            return { sources: v2.sources, subtitles: v2.subtitles, diagnostics: [] };
-        }
+        const [vlSettled, hexaSettled, v2Settled] = await Promise.allSettled([
+            resolveVidlinkNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2800
+            ),
+            resolveHexaNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4200
+            ),
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'Viper Prime', path: 'rpmvid' },
+                    { name: 'Astra Lamda', path: 'ophim' }
+                ],
+                2600
+            )
+        ]);
 
-        // 2. Clean RiveStream mirror
-        const riveSources = await resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3200
-        );
-        if (riveSources.length > 0) {
-            return { sources: riveSources, subtitles: [], diagnostics: [] };
-        }
+        const vlSources = vlSettled.status === 'fulfilled' ? vlSettled.value.sources : ([] as Source[]);
+        const vlSubs = vlSettled.status === 'fulfilled' ? vlSettled.value.subtitles : ([] as Subtitle[]);
+        const hexaSources = hexaSettled.status === 'fulfilled' ? hexaSettled.value.sources : ([] as Source[]);
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
 
-        // 3. Direct TrendiMovies mirror
-        try {
-            const downloads: any = await Promise.race([
-                (trendimovies as any).getDownloads(media.tmdbId, media.type, season, episode),
-                new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2500))
-            ]);
-            if (Array.isArray(downloads) && downloads.length > 0) {
-                const sources: Source[] = downloads
-                    .filter((l: any) => l?.url && l.active !== false)
-                    .map((l: any) => ({
-                        url: l.url,
-                        quality: l.quality || 'HD',
-                        type: l.url.includes('.m3u8') ? 'hls' : 'mp4',
-                        server: `Direct ${l.quality || 'HD'}`,
-                        audioTracks: [{ language: 'en', label: 'English' }],
-                        provider: {
-                            name: `${this.name} (${l.quality || 'Direct'})`,
-                            id: `${this.id}-${(l.quality || 'direct').toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                        }
-                    }));
-                if (sources.length > 0) return { sources, subtitles: [], diagnostics: [] };
-            }
-        } catch {}
-
-        return { sources: [], subtitles: [], diagnostics: [] };
+        return {
+            sources: mergeProviderSources(hexaSources, vlSources, v2Sources),
+            subtitles: [...vlSubs, ...v2Subs],
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

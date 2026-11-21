@@ -2,7 +2,7 @@ import { getSourceType } from '../../utils/streamType.js';
 import { BaseProvider } from '@omss/framework';
 import type { ProviderCapabilities, ProviderMediaObject, ProviderResult, Source } from '@omss/framework';
 import { purstream } from 'kaizoku-core';
-import { resolveVidnestV2, mergeProviderSources } from '../../utils/vidnestV2.js';
+import { getMediaSeasonEpisode, resolveVidnestV2, mergeProviderSources } from '../../utils/vidnestV2.js';
 
 export class PurstreamProvider extends BaseProvider {
     readonly id = 'purstream';
@@ -14,17 +14,16 @@ export class PurstreamProvider extends BaseProvider {
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> { return this.fetchSources(media); }
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> { return this.fetchSources(media); }
-    
+
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const season = Number((media as any).season || (media as any).s || 1);
-        const episode = Number((media as any).episode || (media as any).e || 1);
+        const { season, episode } = getMediaSeasonEpisode(media);
 
         const nativeTask = (async () => {
             const sources: Source[] = [];
             try {
                 const data = await Promise.race([
                     purstream.fetchSources(media.tmdbId, media.type, season, episode),
-                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))
+                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3500))
                 ]);
                 for (const src of (data?.sources || [])) {
                     if (!src?.url) continue;
@@ -51,10 +50,10 @@ export class PurstreamProvider extends BaseProvider {
             this.name,
             (u, h) => this.createProxyUrl(u, h),
             [
-                { name: 'PurStream 4K', path: 'flixhq' },
-                { name: 'PurStream Cloud', path: 'nextgencloudfabric' }
+                { name: 'PurStream Lamda', path: 'ophim' },
+                { name: 'PurStream MP4', path: 'moviesapi' }
             ],
-            2800
+            2400
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const [nativeSources, v2] = await Promise.all([nativeTask, v2Task]);
