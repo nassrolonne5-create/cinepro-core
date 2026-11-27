@@ -7,7 +7,9 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
-    resolveRiveStreamClean
+    resolveCinemaArmyNative,
+    resolveVidlinkNative,
+    mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
 export class ConsumetHiAnimeProvider extends BaseProvider {
@@ -28,7 +30,7 @@ export class ConsumetHiAnimeProvider extends BaseProvider {
         return Promise.race([
             this.extractSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -37,7 +39,7 @@ export class ConsumetHiAnimeProvider extends BaseProvider {
         return Promise.race([
             this.extractSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -45,31 +47,34 @@ export class ConsumetHiAnimeProvider extends BaseProvider {
     private async extractSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        // 1. Resolve via VidNest v2 (MegaCloud & VidStreaming)
-        const v2 = await resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'MegaCloud', path: 'flixhq' },
-                { name: 'VidStreaming', path: 'nextgencloudfabric' }
-            ],
-            3500
-        );
-        if (v2.sources.length > 0) {
-            return { sources: v2.sources, subtitles: v2.subtitles, diagnostics: [] };
-        }
+        const [v2, caSources, vl] = await Promise.all([
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'MegaCloud Lamda', path: 'ophim' },
+                    { name: 'VidStreaming Prime', path: 'rpmvid' },
+                    { name: 'Direct MKV', path: 'vidzee' }
+                ],
+                3000
+            ).catch(() => ({ sources: [], subtitles: [] })),
+            resolveCinemaArmyNative(media, this.id, this.name, 3600).catch(() => []),
+            resolveVidlinkNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3600
+            ).catch(() => ({ sources: [], subtitles: [] }))
+        ]);
 
-        // 2. Fallback: Clean RiveStream
-        const riveSources = await resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3000
-        );
-        return { sources: riveSources, subtitles: [], diagnostics: [] };
+        return {
+            sources: mergeProviderSources(v2.sources, caSources, vl.sources),
+            subtitles: v2.subtitles.length > 0 ? v2.subtitles : vl.subtitles,
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

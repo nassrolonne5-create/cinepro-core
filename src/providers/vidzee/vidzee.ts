@@ -5,8 +5,16 @@ import type {
     ProviderResult,
     Source
 } from '@omss/framework';
-import { vidzee, vidnest, rivestream, trendimovies } from 'kaizoku-core';
+import { vidzee } from 'kaizoku-core';
 import { unwrapAndBuildProxyUrl } from '../rivestream/rivestream.js';
+import {
+    getMediaSeasonEpisode,
+    isCleanEnglishStream,
+    resolveCinemaArmyNative,
+    resolveVidnestV2,
+    resolveRiveStreamClean,
+    mergeProviderSources
+} from '../../utils/vidnestV2.js';
 
 export class VidzeeProvider extends BaseProvider {
     readonly id = 'vidzee';
@@ -21,36 +29,32 @@ export class VidzeeProvider extends BaseProvider {
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
         return Promise.race([
             this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) => setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500))
+            new Promise<ProviderResult>((resolve) => setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800))
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
         return Promise.race([
             this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) => setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500))
+            new Promise<ProviderResult>((resolve) => setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800))
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        (media as any).s = Number((media as any).season || (media as any).s || 1);
-        (media as any).e = Number((media as any).episode || (media as any).e || 1);
+        const { season, episode } = getMediaSeasonEpisode(media);
         const timeout = (ms: number) => new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), ms));
-        const { resolveRiveStreamClean, resolveVidnestV2, mergeProviderSources } = await import('../../utils/vidnestV2.js');
 
-        const [nativeSettled, riveSettled, v2Settled, trendiSettled] = await Promise.allSettled([
+        const [nativeSettled, v2Settled, caSettled, riveSettled] = await Promise.allSettled([
             (async () => {
                 const sources: Source[] = [];
                 try {
                     const data: any = await Promise.race([
-                        vidzee.fetchSources(media.tmdbId, media.type, media.s, media.e),
-                        timeout(2400)
+                        vidzee.fetchSources(media.tmdbId, media.type, season, episode),
+                        timeout(2800)
                     ]);
                     const headers = data?.headers || {};
                     for (const src of (data?.sources || [])) {
-                        const uLower = (src.url || '').toLowerCase();
-                        const sLower = (src.server || '').toLowerCase();
-                        if (uLower.includes('boomchick') || sLower.includes('tcloud') || uLower.includes('streamflix')) {
+                        if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) {
                             continue;
                         }
                         const url = unwrapAndBuildProxyUrl(
@@ -58,10 +62,10 @@ export class VidzeeProvider extends BaseProvider {
                             src.headers || headers,
                             (u, h) => this.createProxyUrl(u, h)
                         );
-                        const sName = src.server || 'Server 1';
+                        const sName = src.server || 'TCloud';
                         sources.push({
                             url,
-                            quality: src.quality || 'auto',
+                            quality: src.quality || '1080p',
                             type: src.isM3U8 || src.url.includes('.m3u8') ? 'hls' : 'mp4',
                             server: sName,
                             audioTracks: [{ language: 'en', label: 'English' }],
@@ -74,58 +78,36 @@ export class VidzeeProvider extends BaseProvider {
                 } catch {}
                 return sources;
             })(),
-            resolveRiveStreamClean(
-                media,
-                this.id,
-                this.name,
-                (u, h) => this.createProxyUrl(u, h),
-                2800
-            ),
             resolveVidnestV2(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Ultra 4K', path: 'flixhq' },
-                    { name: 'Zee Cloud', path: 'nextgencloudfabric' }
+                    { name: 'Direct MKV', path: 'vidzee' },
+                    { name: 'Zee Lamda', path: 'ophim' },
+                    { name: 'Zee Prime', path: 'rpmvid' }
                 ],
-                2800
+                3000
             ),
-            (async () => {
-                try {
-                    const downloads: any = await Promise.race([
-                        (trendimovies as any).getDownloads(media.tmdbId, media.type, (media as any).s, (media as any).e),
-                        timeout(2400)
-                    ]);
-                    if (Array.isArray(downloads) && downloads.length > 0) {
-                        return downloads
-                            .filter((l: any) => l?.url && l.active !== false)
-                            .map((l: any) => ({
-                                url: l.url,
-                                quality: l.quality || 'HD',
-                                type: l.url.includes('.m3u8') ? 'hls' : 'mp4',
-                                server: `Direct ${l.quality || 'HD'}`,
-                                audioTracks: [{ language: 'en', label: 'English' }],
-                                provider: {
-                                    name: `${this.name} (${l.quality || 'Direct'})`,
-                                    id: `${this.id}-${(l.quality || 'direct').toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                                }
-                            } as Source));
-                    }
-                } catch {}
-                return [] as Source[];
-            })()
+            resolveCinemaArmyNative(media, this.id, this.name, 3600),
+            resolveRiveStreamClean(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2600
+            )
         ]);
 
         const nativeSources = nativeSettled.status === 'fulfilled' ? nativeSettled.value : [];
-        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
         const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
         const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-        const trendiSources = trendiSettled.status === 'fulfilled' ? trendiSettled.value : [];
+        const caSources = caSettled.status === 'fulfilled' ? caSettled.value : [];
+        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
 
         return {
-            sources: mergeProviderSources(nativeSources, trendiSources, v2Sources, riveSources),
+            sources: mergeProviderSources(nativeSources, v2Sources, caSources, riveSources),
             subtitles: v2Subs,
             diagnostics: []
         };

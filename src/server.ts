@@ -146,19 +146,26 @@ async function main() {
                             url.includes('neward.cyou') ||
                             url.includes('4pa.top') ||
                             url.includes('professionaladvisory.sbs') ||
-                            url.includes('streamflixserver.site') ||
                             url.includes('cf.streamflixserver') ||
                             url.includes('goodstream.cc') ||
                             url.includes('staticreverie.site') ||
                             url.includes('animecurx.tech') ||
                             url.includes('halcyoncreative.site') ||
                             url.includes('homechefrecipes.sbs') ||
+                            url.includes('individualbranding.cyou') ||
+                            url.includes('1pew8ds6mlrojkhtyw9.shop') ||
+                            url.includes('onlinecoursecreator.sbs') ||
+                            url.includes('aurorionacademy.site') ||
                             url.includes('boltx.stream') ||
                             url.includes('bestx.stream') ||
                             url.includes('appnumber.top') ||
                             url.includes('steman.cyou') ||
                             url.includes('onlinevisibilitysystem.site') ||
                             url.includes('highperformanceread.com') ||
+                            url.includes('cdn1.ngcloud.app') ||
+                            url.includes('cdn2.ngcloud.app') ||
+                            url.includes('willowgrovelearning.store') ||
+                            url.includes('maplebrookdesignstudio.shop') ||
                             url.includes('moon.zenoak.top/s/') ||
                             ((url.endsWith('.txt') || url.includes('.txt?')) && !isHlsTxt)
                         ) return false;
@@ -377,7 +384,13 @@ async function main() {
                                 url.includes('hakunaymatata.com') ||
                                 url.includes('celestialdreamer.lol') ||
                                 url.includes('infiniteparadox.live') ||
-                                url.includes('trendimovies.com')
+                                url.includes('trendimovies.com') ||
+                                url.includes('streamflixserver.site') ||
+                                url.includes('dragonballzfans.xyz') ||
+                                url.includes('1x2.space') ||
+                                url.includes('paretocdn.site') ||
+                                url.includes('bandarked.cyou') ||
+                                url.includes('cdn.ngcloud.app')
                             ) {
                                 score += 120;
                             }

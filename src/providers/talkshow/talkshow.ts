@@ -9,7 +9,9 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
-    resolveRiveStreamClean
+    resolveCinemaArmyNative,
+    resolveRiveStreamClean,
+    mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
 const TALK_SHOW_MAP: Record<string, { slug: string; title: string }> = {
@@ -228,30 +230,35 @@ export class TalkShowProvider extends BaseProvider {
             return { sources, subtitles, diagnostics: [] };
         }
 
-        // 2. Universal TV & Movie fallback via VidNest v2 + RiveStream
-        const v2 = await resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'LateNight HD', path: 'flixhq' },
-                { name: 'Broadcast Cloud', path: 'nextgencloudfabric' }
-            ],
-            3200
-        );
-        if (v2.sources.length > 0) {
-            return { sources: v2.sources, subtitles: v2.subtitles, diagnostics: [] };
-        }
+        // 2. Universal TV & Movie fallback via VidNest v2 + CinemaArmy + RiveStream
+        const [v2, caSources, riveSources] = await Promise.all([
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'LateNight Lamda', path: 'ophim' },
+                    { name: 'Broadcast Prime', path: 'rpmvid' },
+                    { name: 'Direct MKV', path: 'vidzee' }
+                ],
+                3000
+            ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
+            resolveCinemaArmyNative(media, this.id, this.name, 3600).catch(() => [] as Source[]),
+            resolveRiveStreamClean(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2400
+            ).catch(() => [] as Source[])
+        ]);
 
-        const riveSources = await resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3000
-        );
-        return { sources: riveSources, subtitles: [], diagnostics: [] };
+        return {
+            sources: mergeProviderSources(v2.sources, caSources, riveSources),
+            subtitles: v2.subtitles,
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

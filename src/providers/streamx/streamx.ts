@@ -7,7 +7,14 @@ import type {
     AudioTrack
 } from '@omss/framework';
 import * as cheerio from 'cheerio';
-import { resolveVidnestV2, mergeProviderSources } from '../../utils/vidnestV2.js';
+import {
+    getMediaSeasonEpisode,
+    resolveIcefyNative,
+    resolveVidnestV2,
+    mergeProviderSources
+} from '../../utils/vidnestV2.js';
+
+let streamxDownUntil = 0;
 
 export class StreamXProvider extends BaseProvider {
     readonly id = 'streamx';
@@ -24,40 +31,35 @@ export class StreamXProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const nativeTask = Promise.race([
-            this.scrapeMovie(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 3500)
-            )
-        ]).catch(() => ({ sources: [] as Source[], subtitles: [], diagnostics: [] }));
-
-        const v2Task = resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'StreamX 4K', path: 'flixhq' },
-                { name: 'StreamX Cloud', path: 'nextgencloudfabric' }
-            ],
-            2800
-        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
-
-        const [nativeRes, v2] = await Promise.all([nativeTask, v2Task]);
-        return {
-            sources: mergeProviderSources(nativeRes.sources, v2.sources),
-            subtitles: v2.subtitles,
-            diagnostics: []
-        };
+        return this.getCombinedSources(media, true);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const nativeTask = Promise.race([
-            this.scrapeTV(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 3500)
-            )
-        ]).catch(() => ({ sources: [] as Source[], subtitles: [], diagnostics: [] }));
+        return this.getCombinedSources(media, false);
+    }
+
+    private async getCombinedSources(media: ProviderMediaObject, isMovie: boolean): Promise<ProviderResult> {
+        getMediaSeasonEpisode(media);
+
+        const nativeTask = Date.now() < streamxDownUntil
+            ? Promise.resolve({ sources: [] as Source[], subtitles: [], diagnostics: [] })
+            : Promise.race([
+                isMovie ? this.scrapeMovie(media) : this.scrapeTV(media),
+                new Promise<ProviderResult>((resolve) =>
+                    setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 2000)
+                )
+            ]).catch(() => {
+                streamxDownUntil = Date.now() + 2 * 60 * 1000;
+                return { sources: [] as Source[], subtitles: [], diagnostics: [] };
+            });
+
+        const icefyTask = resolveIcefyNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            4000
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const v2Task = resolveVidnestV2(
             media,
@@ -65,16 +67,17 @@ export class StreamXProvider extends BaseProvider {
             this.name,
             (u, h) => this.createProxyUrl(u, h),
             [
-                { name: 'StreamX 4K', path: 'flixhq' },
-                { name: 'StreamX Cloud', path: 'nextgencloudfabric' }
+                { name: 'StreamX Lamda', path: 'ophim' },
+                { name: 'StreamX Prime', path: 'rpmvid' },
+                { name: 'StreamX MKV', path: 'vidzee' }
             ],
-            2800
+            3000
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
-        const [nativeRes, v2] = await Promise.all([nativeTask, v2Task]);
+        const [nativeRes, icefyRes, v2] = await Promise.all([nativeTask, icefyTask, v2Task]);
         return {
-            sources: mergeProviderSources(nativeRes.sources, v2.sources),
-            subtitles: v2.subtitles,
+            sources: mergeProviderSources(nativeRes.sources, icefyRes.sources, v2.sources),
+            subtitles: icefyRes.subtitles.length > 0 ? icefyRes.subtitles : v2.subtitles,
             diagnostics: []
         };
     }
@@ -133,10 +136,13 @@ export class StreamXProvider extends BaseProvider {
 
         const searchRes = await fetch(searchUrl, {
             headers: this.HEADERS,
-            signal: AbortSignal.timeout(3500)
+            signal: AbortSignal.timeout(1800)
         });
 
         if (!searchRes.ok) {
+            if (searchRes.status === 403 || searchRes.status >= 500) {
+                streamxDownUntil = Date.now() + 2 * 60 * 1000;
+            }
             return { sources: [], subtitles: [], diagnostics: [] };
         }
 
@@ -241,10 +247,13 @@ export class StreamXProvider extends BaseProvider {
         const searchUrl = `${this.BASE_URL}/?s=${encodeURIComponent(cleanTitle)}`;
         const searchRes = await fetch(searchUrl, {
             headers: this.HEADERS,
-            signal: AbortSignal.timeout(3500)
+            signal: AbortSignal.timeout(1800)
         });
 
         if (!searchRes.ok) {
+            if (searchRes.status === 403 || searchRes.status >= 500) {
+                streamxDownUntil = Date.now() + 2 * 60 * 1000;
+            }
             return { sources: [], subtitles: [], diagnostics: [] };
         }
 
@@ -360,8 +369,7 @@ export class StreamXProvider extends BaseProvider {
                 'Referer': `${this.BASE_URL}/`,
                 'Origin': this.BASE_URL
             };
-            const proxyData = JSON.stringify({ url: fullSrc, headers: proxyHeaders });
-            const proxiedUrl = `http://localhost:3000/v1/proxy?data=${encodeURIComponent(proxyData)}&provider=${this.id}&ext=${ext}`;
+            const proxiedUrl = this.createProxyUrl(fullSrc, proxyHeaders);
 
             // Add standard stream entry with full audioTracks metadata
             sources.push({

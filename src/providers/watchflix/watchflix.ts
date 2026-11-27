@@ -55,7 +55,7 @@ export class WatchflixProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                4200
+                4400
             ),
             resolveVidnestV2(
                 media,
@@ -64,16 +64,17 @@ export class WatchflixProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 [
                     { name: 'Supreme Lamda', path: 'ophim' },
-                    { name: 'Prime HD', path: 'rpmvid' }
+                    { name: 'Prime HD', path: 'rpmvid' },
+                    { name: 'Direct MKV', path: 'vidzee' }
                 ],
-                2600
+                3000
             ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2600
+                2400
             )
         ]);
 

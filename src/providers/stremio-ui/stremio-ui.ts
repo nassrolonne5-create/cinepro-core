@@ -10,7 +10,8 @@ import { getSourceType } from '../../utils/streamType.js';
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
-    resolveRiveStreamClean
+    resolveCinejoyNative,
+    mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
 export class StremioUIProvider extends BaseProvider {
@@ -28,7 +29,7 @@ export class StremioUIProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -37,41 +38,45 @@ export class StremioUIProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         const { season, episode } = getMediaSeasonEpisode(media);
-        const sources: Source[] = [];
+        const purSources: Source[] = [];
 
-        const [v2Settled, purSettled] = await Promise.allSettled([
+        const [v2Settled, purSettled, cjSettled] = await Promise.allSettled([
             resolveVidnestV2(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'WebStreamr HD', path: 'flixhq' },
-                    { name: 'Nuvio Cloud', path: 'nextgencloudfabric' }
+                    { name: 'WebStreamr Lamda', path: 'ophim' },
+                    { name: 'Nuvio Prime', path: 'rpmvid' },
+                    { name: 'Stremio MKV', path: 'vidzee' }
                 ],
-                3200
+                3000
             ),
             Promise.race([
                 purstream.fetchSources(media.tmdbId, media.type, season, episode),
                 new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))
-            ])
+            ]),
+            resolveCinejoyNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4400
+            )
         ]);
-
-        if (v2Settled.status === 'fulfilled' && v2Settled.value.sources.length > 0) {
-            sources.push(...v2Settled.value.sources);
-        }
 
         if (purSettled.status === 'fulfilled' && Array.isArray((purSettled.value as any)?.sources)) {
             for (const src of (purSettled.value as any).sources) {
                 if (!src?.url) continue;
-                sources.push({
+                purSources.push({
                     url: src.url,
                     quality: src.quality || '1080p',
                     type: getSourceType(src.url, src.isM3U8),
@@ -85,19 +90,16 @@ export class StremioUIProvider extends BaseProvider {
             }
         }
 
-        if (sources.length > 0) {
-            const subtitles = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-            return { sources, subtitles, diagnostics: [] };
-        }
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
+        const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : [];
+        const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : [];
 
-        const riveSources = await resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3000
-        );
-        return { sources: riveSources, subtitles: [], diagnostics: [] };
+        return {
+            sources: mergeProviderSources(purSources, v2Sources, cjSources),
+            subtitles: v2Subs.length > 0 ? v2Subs : cjSubs,
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

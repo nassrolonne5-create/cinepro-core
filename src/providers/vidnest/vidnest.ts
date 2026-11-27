@@ -7,6 +7,7 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
+    resolveVidlinkNative,
     resolveRiveStreamClean,
     mergeProviderSources
 } from '../../utils/vidnestV2.js';
@@ -43,33 +44,38 @@ export class VidnestProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        // Query all 4 verified HTTP 200/206 playable VidNest v2 backends in parallel
-        const [v2, riveSources] = await Promise.all([
+        const [v2, vl, riveSources] = await Promise.all([
             resolveVidnestV2(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Beta 4K', path: 'flixhq' },
                     { name: 'Lamda HD', path: 'ophim' },
                     { name: 'Prime HD', path: 'rpmvid' },
-                    { name: 'Direct MP4', path: 'moviesapi' }
+                    { name: 'Direct MKV', path: 'vidzee' }
                 ],
                 3200
+            ).catch(() => ({ sources: [], subtitles: [] })),
+            resolveVidlinkNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3600
             ).catch(() => ({ sources: [], subtitles: [] })),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2600
+                2400
             ).catch(() => [])
         ]);
 
         return {
-            sources: mergeProviderSources(v2.sources, riveSources),
-            subtitles: v2.subtitles,
+            sources: mergeProviderSources(v2.sources, vl.sources, riveSources),
+            subtitles: v2.subtitles.length > 0 ? v2.subtitles : vl.subtitles,
             diagnostics: []
         };
     }

@@ -54,14 +54,14 @@ export class EmbedSuProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2800
+                3600
             ),
             resolveHexaNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                4200
+                4400
             ),
             resolveVidnestV2(
                 media,
@@ -70,9 +70,10 @@ export class EmbedSuProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 [
                     { name: 'Viper Prime', path: 'rpmvid' },
-                    { name: 'Astra Lamda', path: 'ophim' }
+                    { name: 'Astra Lamda', path: 'ophim' },
+                    { name: 'Direct MKV', path: 'vidzee' }
                 ],
-                2600
+                3000
             )
         ]);
 

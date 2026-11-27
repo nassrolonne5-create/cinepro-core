@@ -8,6 +8,7 @@ import type {
 import { trendimovies } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
+    resolveIcefyNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -27,7 +28,7 @@ export class VixsrcProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -36,7 +37,7 @@ export class VixsrcProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -48,7 +49,7 @@ export class VixsrcProvider extends BaseProvider {
             try {
                 const downloads: any = await Promise.race([
                     (trendimovies as any).getDownloads(media.tmdbId, media.type, season, episode),
-                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2800))
+                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1800))
                 ]);
                 if (Array.isArray(downloads) && downloads.length > 0) {
                     return downloads
@@ -73,16 +74,25 @@ export class VixsrcProvider extends BaseProvider {
             return [] as Source[];
         })();
 
+        const icefyTask = resolveIcefyNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            4000
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
+
         const v2Task = resolveVidnestV2(
             media,
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
             [
-                { name: 'Vix 4K', path: 'flixhq' },
-                { name: 'Vix Cloud', path: 'nextgencloudfabric' }
+                { name: 'Vix Lamda', path: 'ophim' },
+                { name: 'Vix Prime', path: 'rpmvid' },
+                { name: 'Vix MKV', path: 'vidzee' }
             ],
-            2800
+            3000
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const riveTask = resolveRiveStreamClean(
@@ -90,13 +100,19 @@ export class VixsrcProvider extends BaseProvider {
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            2800
+            2400
         ).catch(() => [] as Source[]);
 
-        const [directSources, v2, riveSources] = await Promise.all([directTask, v2Task, riveTask]);
-        const merged = mergeProviderSources(directSources, v2.sources, riveSources);
+        const [directSources, icefyRes, v2, riveSources] = await Promise.all([
+            directTask,
+            icefyTask,
+            v2Task,
+            riveTask
+        ]);
+        const merged = mergeProviderSources(directSources, icefyRes.sources, v2.sources, riveSources);
+        const subtitles = v2.subtitles.length > 0 ? v2.subtitles : icefyRes.subtitles;
 
-        return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
+        return { sources: merged, subtitles, diagnostics: [] };
     }
 
     async healthCheck(): Promise<boolean> {

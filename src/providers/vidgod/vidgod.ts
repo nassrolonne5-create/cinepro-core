@@ -1,15 +1,15 @@
-import { getSourceType } from '../../utils/streamType.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
     ProviderResult,
-    Source
+    Source,
+    Subtitle
 } from '@omss/framework';
-import { vidgod, trendimovies } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
-    isCleanEnglishStream,
+    resolveHexaNative,
+    resolveCinejoyNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -30,7 +30,7 @@ export class VidgodProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -39,97 +39,59 @@ export class VidgodProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const { season, episode } = getMediaSeasonEpisode(media);
-        const timeout = (ms: number) => new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), ms));
+        getMediaSeasonEpisode(media);
 
-        const nativeTask = (async () => {
-            const sources: Source[] = [];
-            try {
-                const data: any = await Promise.race([
-                    vidgod.fetchSources(media.tmdbId, media.type, season, episode),
-                    timeout(2600)
-                ]);
-                if (data && Array.isArray(data.sources)) {
-                    for (const src of data.sources) {
-                        if (!isCleanEnglishStream(src.url, src.server, src.quality)) continue;
-                        const sName = src.server || 'Pulsar';
-                        sources.push({
-                            url: src.url,
-                            quality: src.quality || '1080p',
-                            type: getSourceType(src.url, src.isM3U8),
-                            server: sName,
-                            audioTracks: [{ language: 'en', label: 'English' }],
-                            provider: {
-                                name: `${this.name} (${sName})`,
-                                id: `${this.id}-${sName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                            }
-                        });
-                    }
-                }
-            } catch {}
-            return sources;
-        })();
-
-        const trendiTask = (async () => {
-            try {
-                const downloads: any = await Promise.race([
-                    (trendimovies as any).getDownloads(media.tmdbId, media.type, season, episode),
-                    timeout(2500)
-                ]);
-                if (Array.isArray(downloads) && downloads.length > 0) {
-                    return downloads
-                        .filter((l: any) => l?.url && l.active !== false)
-                        .map((l: any) => ({
-                            url: l.url,
-                            quality: l.quality || 'HD',
-                            type: l.url.includes('.m3u8') ? 'hls' : 'mp4',
-                            server: `Direct ${l.quality || 'HD'}`,
-                            audioTracks: [{ language: 'en', label: 'English' }],
-                            provider: {
-                                name: `${this.name} (${l.quality || 'Direct'})`,
-                                id: `${this.id}-${(l.quality || 'direct').toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                            }
-                        })) as Source[];
-                }
-            } catch {}
-            return [] as Source[];
-        })();
-
-        const v2Task = resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'Pulsar 4K', path: 'flixhq' },
-                { name: 'Orion Cloud', path: 'nextgencloudfabric' }
-            ],
-            2800
-        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
-
-        const riveTask = resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            2800
-        ).catch(() => [] as Source[]);
-
-        const [nativeSources, trendiSources, v2, riveSources] = await Promise.all([
-            nativeTask,
-            trendiTask,
-            v2Task,
-            riveTask
+        const [hexaSettled, cjSettled, v2Settled, riveSettled] = await Promise.allSettled([
+            resolveHexaNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4400
+            ),
+            resolveCinejoyNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4400
+            ),
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'Pulsar Lamda', path: 'ophim' },
+                    { name: 'Orion Prime', path: 'rpmvid' },
+                    { name: 'Pulsar MKV', path: 'vidzee' }
+                ],
+                3000
+            ),
+            resolveRiveStreamClean(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2400
+            )
         ]);
 
-        const merged = mergeProviderSources(nativeSources, trendiSources, v2.sources, riveSources);
-        return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
+        const hexaSources = hexaSettled.status === 'fulfilled' ? hexaSettled.value.sources : ([] as Source[]);
+        const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : ([] as Source[]);
+        const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : ([] as Subtitle[]);
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
+        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : ([] as Source[]);
+
+        const merged = mergeProviderSources(hexaSources, cjSources, v2Sources, riveSources);
+        return { sources: merged, subtitles: [...cjSubs, ...v2Subs], diagnostics: [] };
     }
 
     async healthCheck(): Promise<boolean> {

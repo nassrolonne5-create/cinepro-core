@@ -124,19 +124,26 @@ export function formatAndNamespaceSources(sources: any[], publicBaseUrl: string 
             url.includes('neward.cyou') ||
             url.includes('4pa.top') ||
             url.includes('professionaladvisory.sbs') ||
-            url.includes('streamflixserver.site') ||
             url.includes('cf.streamflixserver') ||
             url.includes('goodstream.cc') ||
             url.includes('staticreverie.site') ||
             url.includes('animecurx.tech') ||
             url.includes('halcyoncreative.site') ||
             url.includes('homechefrecipes.sbs') ||
+            url.includes('individualbranding.cyou') ||
+            url.includes('1pew8ds6mlrojkhtyw9.shop') ||
+            url.includes('onlinecoursecreator.sbs') ||
+            url.includes('aurorionacademy.site') ||
             url.includes('boltx.stream') ||
             url.includes('bestx.stream') ||
             url.includes('appnumber.top') ||
             url.includes('steman.cyou') ||
             url.includes('onlinevisibilitysystem.site') ||
             url.includes('highperformanceread.com') ||
+            url.includes('cdn1.ngcloud.app') ||
+            url.includes('cdn2.ngcloud.app') ||
+            url.includes('willowgrovelearning.store') ||
+            url.includes('maplebrookdesignstudio.shop') ||
             url.includes('moon.zenoak.top/s/') ||
             ((url.endsWith('.txt') || url.includes('.txt?')) && !isHlsTxt)
         ) return false;
@@ -259,6 +266,19 @@ export function formatAndNamespaceSources(sources: any[], publicBaseUrl: string 
             } catch {}
         }
 
+        if (src.url && src.url.includes('streamflixserver.site') && src.url.includes('/v1/proxy')) {
+            try {
+                const parsed = new URL(src.url, publicBaseUrl);
+                const dataParam = parsed.searchParams.get('data');
+                if (dataParam) {
+                    const decoded = JSON.parse(decodeURIComponent(dataParam));
+                    if (decoded?.url?.includes('streamflixserver.site')) {
+                        src.url = decoded.url;
+                    }
+                }
+            } catch {}
+        }
+
         if (src.url && src.url.includes('/v1/proxy')) {
             src.url = src.url.replace(/^https?:\/\/[^/]+(?=\/v1\/proxy)/, publicBaseUrl);
             if (src.url.startsWith('/v1/proxy')) {
@@ -374,8 +394,9 @@ export function setupThreePillarArchitecture(server: any) {
         timeoutMs: number,
         onSourceFound?: (result: any) => void
     ) {
-        if (isProviderCircuitOpen(provider.id)) {
-            console.log(`[ThreePillars] Skipping '${provider.name}' (circuit breaker open)`);
+        const breakerKey = `${provider.id}:${type}`;
+        if (isProviderCircuitOpen(breakerKey)) {
+            console.log(`[ThreePillars] Skipping '${provider.name}' (${type}, circuit breaker open)`);
             return { sources: [], subtitles: [], diagnostics: [] };
         }
 
@@ -397,7 +418,7 @@ export function setupThreePillarArchitecture(server: any) {
                     sanitizeSharedResults([res]);
                     res.sources = formatAndNamespaceSources(res.sources, publicBaseUrl);
                     if (res.sources.length > 0) {
-                        recordProviderSuccess(provider.id);
+                        recordProviderSuccess(breakerKey);
                         console.log(`[ThreePillars] Provider '${provider.name}' returned ${res.sources.length} server(s) in ${elapsed}ms`);
                         if (onSourceFound) {
                             onSourceFound(res);
@@ -409,7 +430,7 @@ export function setupThreePillarArchitecture(server: any) {
                 const elapsed = Date.now() - t0;
                 console.warn(`[ThreePillars] Provider '${provider.name}' failed in ${elapsed}ms: ${err?.message || 'Error'}`);
                 if (elapsed < timeoutMs) {
-                    recordProviderFailure(provider.id);
+                    recordProviderFailure(breakerKey);
                 }
                 return { sources: [], subtitles: [], diagnostics: [] };
             });
@@ -420,7 +441,7 @@ export function setupThreePillarArchitecture(server: any) {
             }
             return { sources: [], subtitles: [], diagnostics: [] };
         } catch (err: any) {
-            recordProviderFailure(provider.id);
+            recordProviderFailure(breakerKey);
             const elapsed = Date.now() - t0;
             console.warn(`[ThreePillars] Provider '${provider.name}' error in ${elapsed}ms: ${err?.message || 'Error'}`);
             return { sources: [], subtitles: [], diagnostics: [] };
@@ -481,7 +502,7 @@ export function setupThreePillarArchitecture(server: any) {
 
         // 1. CACHE CHECK: Instant response if already cached with rich, diverse server set (< 5ms)
         const cached = await sourceService.cache.get(cacheKey);
-        if (cached && Array.isArray(cached.sources) && cached.sources.length >= 40 && countUniqueUpstreamHosts(cached.sources) >= 6) {
+        if (cached && Array.isArray(cached.sources) && cached.sources.length >= 20 && countUniqueUpstreamHosts(cached.sources) >= 2) {
             console.log(`[ThreePillars] Cache HIT for ${cacheKey} (${cached.sources.length} sources)`);
             return cached;
         }
@@ -696,8 +717,8 @@ export function setupThreePillarArchitecture(server: any) {
 
             const uniqueHostCount = countUniqueUpstreamHosts(initialResponse.sources);
 
-            // Only cut off early when we have BOTH >= 40 sources AND >= 4 distinct upstream hosts (prevents clone-only cutoffs)
-            if (initialResponse.sources.length >= 40 && uniqueHostCount >= 4) {
+            // Only cut off early when we have BOTH >= 30 sources AND >= 4 distinct upstream hosts (prevents clone-only cutoffs)
+            if (initialResponse.sources.length >= 30 && uniqueHostCount >= 4) {
                 console.log(`[ThreePillars] FAST DELIVERY SUCCESS! Delivering ${initialResponse.sources.length} servers across ${uniqueHostCount} distinct hosts in ~4.8s for ${cacheKey}`);
 
                 sourceService.storeResponseIdMapping(initialResponse.responseId, {
@@ -758,9 +779,12 @@ export function setupThreePillarArchitecture(server: any) {
                 return initialResponse;
             }
 
-            // Fallback: Wait for Tier 1 and Tier 2 to completely finish
-            console.log(`[ThreePillars] Fast batch had ${initialResponse.sources.length} servers. Awaiting full Tier 1 & Tier 2 resolution...`);
-            await Promise.allSettled([tier1Promise, tier2Promise]);
+            // Fallback: Wait for Tier 1 and Tier 2 with a strict 3.4s ceiling so total endpoint latency never hangs > 8.5s
+            console.log(`[ThreePillars] Fast batch had ${initialResponse.sources.length} servers (${uniqueHostCount} hosts). Awaiting remaining Tier 1 & Tier 2 resolution (max 3.4s)...`);
+            await Promise.race([
+                Promise.allSettled([tier1Promise, tier2Promise]),
+                new Promise<void>((resolve) => setTimeout(resolve, 3400))
+            ]);
 
             sanitizeSharedResults(sharedResults);
             const finalResponse = sourceService.buildResponse(sharedResults.filter(Boolean));

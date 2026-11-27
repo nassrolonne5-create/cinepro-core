@@ -7,7 +7,9 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
-    resolveRiveStreamClean
+    resolveHexaNative,
+    resolveVidlinkNative,
+    mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
 export class VidRiftProvider extends BaseProvider {
@@ -29,7 +31,7 @@ export class VidRiftProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -38,7 +40,7 @@ export class VidRiftProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -46,32 +48,46 @@ export class VidRiftProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        // 1. Resolve via VidRift / VidNest v2 worker nodes (Rift Cloud & Rift 4K)
-        const v2 = await resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'Rift Cloud', path: 'nextgencloudfabric' },
-                { name: 'Rift 4K', path: 'flixhq' }
-            ],
-            3500
-        );
+        const [v2Settled, hexaSettled, vlSettled] = await Promise.allSettled([
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'Rift Lamda', path: 'ophim' },
+                    { name: 'Rift Prime', path: 'rpmvid' },
+                    { name: 'Rift MKV', path: 'vidzee' }
+                ],
+                3000
+            ),
+            resolveHexaNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4400
+            ),
+            resolveVidlinkNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3600
+            )
+        ]);
 
-        if (v2.sources.length > 0) {
-            return { sources: v2.sources, subtitles: v2.subtitles, diagnostics: [] };
-        }
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
+        const hexaSources = hexaSettled.status === 'fulfilled' ? hexaSettled.value.sources : [];
+        const vlSources = vlSettled.status === 'fulfilled' ? vlSettled.value.sources : [];
+        const vlSubs = vlSettled.status === 'fulfilled' ? vlSettled.value.subtitles : [];
 
-        // 2. Fallback: Clean RiveStream
-        const riveSources = await resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3000
-        );
-        return { sources: riveSources, subtitles: [], diagnostics: [] };
+        return {
+            sources: mergeProviderSources(v2Sources, hexaSources, vlSources),
+            subtitles: v2Subs.length > 0 ? v2Subs : vlSubs,
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

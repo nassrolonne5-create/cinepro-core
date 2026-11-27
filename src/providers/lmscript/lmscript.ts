@@ -4,13 +4,15 @@ import type {
     ProviderCapabilities,
     ProviderMediaObject,
     ProviderResult,
-    Source
+    Source,
+    Subtitle
 } from '@omss/framework';
 import { lmscript } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
     isCleanEnglishStream,
     resolveVidnestV2,
+    resolveVidlinkNative,
     resolveRiveStreamClean,
     mergeProviderSources
 } from '../../utils/vidnestV2.js';
@@ -51,6 +53,9 @@ export class LmscriptProvider extends BaseProvider {
 
         const nativeTask = (async () => {
             const sources: Source[] = [];
+            if (media.type === 'tv') {
+                return sources;
+            }
             try {
                 const data: any = await Promise.race([
                     lmscript.fetchSources(media.tmdbId, media.type, season, episode),
@@ -92,10 +97,19 @@ export class LmscriptProvider extends BaseProvider {
             (u, h) => this.createProxyUrl(u, h),
             [
                 { name: 'Script Lamda', path: 'ophim' },
-                { name: 'Script MP4', path: 'moviesapi' }
+                { name: 'Script Prime', path: 'rpmvid' },
+                { name: 'Script MKV', path: 'vidzee' }
             ],
-            2400
-        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
+            2800
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] }));
+
+        const vlTask = resolveVidlinkNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            3600
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] }));
 
         const riveTask = resolveRiveStreamClean(
             media,
@@ -105,10 +119,11 @@ export class LmscriptProvider extends BaseProvider {
             2400
         ).catch(() => [] as Source[]);
 
-        const [nativeSources, v2, riveSources] = await Promise.all([nativeTask, v2Task, riveTask]);
-        const merged = mergeProviderSources(nativeSources, v2.sources, riveSources);
+        const [nativeSources, v2, vl, riveSources] = await Promise.all([nativeTask, v2Task, vlTask, riveTask]);
+        const merged = mergeProviderSources(nativeSources, vl.sources, v2.sources, riveSources);
+        const subtitles = v2.subtitles.length > 0 ? v2.subtitles : vl.subtitles;
 
-        return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
+        return { sources: merged, subtitles, diagnostics: [] };
     }
 
     async healthCheck(): Promise<boolean> {

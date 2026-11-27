@@ -51,7 +51,7 @@ export class CinesuProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                4200
+                4400
             ),
             resolveVidnestV2(
                 media,
@@ -60,16 +60,17 @@ export class CinesuProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 [
                     { name: 'Prime Lamda', path: 'ophim' },
-                    { name: 'Mirror MP4', path: 'moviesapi' }
+                    { name: 'Prime HD', path: 'rpmvid' },
+                    { name: 'Mirror MKV', path: 'vidzee' }
                 ],
-                2600
+                3000
             ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2600
+                2400
             )
         ]);
 

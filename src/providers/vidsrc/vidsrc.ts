@@ -6,8 +6,11 @@ import type {
 } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
+    resolveCinejoyNative,
+    resolveVidlinkNative,
     resolveVidnestV2,
-    resolveRiveStreamClean
+    resolveRiveStreamClean,
+    mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
 export class VidSrcProvider extends BaseProvider {
@@ -29,7 +32,7 @@ export class VidSrcProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -38,7 +41,7 @@ export class VidSrcProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -46,31 +49,55 @@ export class VidSrcProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        // 1. VidSrc / VidNest v2 with _n nonce signing & AES-256-GCM decryption
-        const v2 = await resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'CloudStream Pro', path: 'flixhq' },
-                { name: 'SuperEmbed', path: 'nextgencloudfabric' }
-            ],
-            3500
-        );
-        if (v2.sources.length > 0) {
-            return { sources: v2.sources, subtitles: v2.subtitles, diagnostics: [] };
-        }
+        const [cjSettled, vlSettled, v2Settled, riveSettled] = await Promise.allSettled([
+            resolveCinejoyNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4400
+            ),
+            resolveVidlinkNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3600
+            ),
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'CloudStream Lamda', path: 'ophim' },
+                    { name: 'SuperEmbed Prime', path: 'rpmvid' },
+                    { name: 'Direct MKV', path: 'vidzee' }
+                ],
+                3000
+            ),
+            resolveRiveStreamClean(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2400
+            )
+        ]);
 
-        // 2. Clean RiveStream fallback
-        const riveSources = await resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3000
-        );
-        return { sources: riveSources, subtitles: [], diagnostics: [] };
+        const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : [];
+        const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : [];
+        const vlSources = vlSettled.status === 'fulfilled' ? vlSettled.value.sources : [];
+        const vlSubs = vlSettled.status === 'fulfilled' ? vlSettled.value.subtitles : [];
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
+        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
+
+        return {
+            sources: mergeProviderSources(cjSources, vlSources, v2Sources, riveSources),
+            subtitles: [...cjSubs, ...vlSubs, ...v2Subs],
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

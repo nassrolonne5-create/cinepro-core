@@ -79,80 +79,58 @@ export class RivestreamProvider extends BaseProvider {
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const sources: Source[] = [];
         try {
-            const season = Number((media as any).season || (media as any).s || 1);
-            const episode = Number((media as any).episode || (media as any).e || 1);
-            const data: any = await Promise.race([
-                rivestream.fetchSources(media.tmdbId, media.type, season, episode),
-                new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3200))
+            const {
+                getMediaSeasonEpisode,
+                resolveRiveStreamClean,
+                resolveHexaNative,
+                resolveVidnestV2,
+                mergeProviderSources
+            } = await import('../../utils/vidnestV2.js');
+
+            getMediaSeasonEpisode(media);
+
+            const [riveSettled, hexaSettled, v2Settled] = await Promise.allSettled([
+                resolveRiveStreamClean(
+                    media,
+                    this.id,
+                    this.name,
+                    (u, h) => this.createProxyUrl(u, h),
+                    2600
+                ),
+                resolveHexaNative(
+                    media,
+                    this.id,
+                    this.name,
+                    (u, h) => this.createProxyUrl(u, h),
+                    4400
+                ),
+                resolveVidnestV2(
+                    media,
+                    this.id,
+                    this.name,
+                    (u, h) => this.createProxyUrl(u, h),
+                    [
+                        { name: 'Mirage Lamda', path: 'ophim' },
+                        { name: 'PrimeVids', path: 'rpmvid' },
+                        { name: 'Citadel MKV', path: 'vidzee' }
+                    ],
+                    3000
+                )
             ]);
 
-            if (data && Array.isArray(data.sources)) {
-                const defaultHeaders = data.headers || {};
-                for (const src of data.sources) {
-                    const qLower = (src.quality || '').toLowerCase();
-                    const sLower = (src.server || '').toLowerCase();
-                    const urlLower = (src.url || '').toLowerCase();
+            const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
+            const hexaSources = hexaSettled.status === 'fulfilled' ? hexaSettled.value.sources : [];
+            const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
+            const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
 
-                    // Filter out silent or non-English dubbed tracks while keeping Mirage 4K, PrimeVids, and English Citadel
-                    if (
-                        urlLower.includes('hlnom.com') || urlLower.includes('klnwm.com') ||
-                        sLower.includes('vanguard') || urlLower.includes('cheaptruckrepairs') ||
-                        sLower.includes('apogee') || urlLower.includes('rousav.tech') ||
-                        sLower.includes('solstice') || sLower.includes('pulse') || sLower.includes('hindicast') ||
-                        sLower.includes('guru') || sLower.includes('asiacloud') ||
-                        urlLower.includes('boomchick') || urlLower.includes('streamflix') ||
-                        urlLower.includes('onlinevisibilitysystem.site') || urlLower.includes('highperformanceread.com') ||
-                        qLower.includes('hindi') || qLower.includes('punjabi') || qLower.includes('tamil') || qLower.includes('telugu') || qLower.includes('kannada') ||
-                        sLower.includes('hindi') || sLower.includes('punjabi') || sLower.includes('tamil') || sLower.includes('telugu') || sLower.includes('kannada')
-                    ) {
-                        continue;
-                    }
-
-                    const streamHeaders = src.headers || defaultHeaders;
-                    const streamUrl = unwrapAndBuildProxyUrl(
-                        src.url,
-                        streamHeaders,
-                        (u, h) => this.createProxyUrl(u, h)
-                    );
-
-                    const serverName = src.server ? `${this.name} (${src.server})` : `${this.name} (Mirage)`;
-                    sources.push({
-                        url: streamUrl,
-                        quality: src.quality || '1080p',
-                        type: getSourceType(src.url, src.isM3U8),
-                        server: serverName,
-                        audioTracks: [{ language: 'en', label: 'English' }],
-                        provider: {
-                            name: serverName,
-                            id: `${this.id}-${serverName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                        }
-                    });
-                }
-            }
-        } catch {}
-
-        try {
-            const { resolveVidnestV2, mergeProviderSources } = await import('../../utils/vidnestV2.js');
-            const v2 = await resolveVidnestV2(
-                media,
-                this.id,
-                this.name,
-                (u, h) => this.createProxyUrl(u, h),
-                [
-                    { name: 'Mirage 4K', path: 'flixhq' },
-                    { name: 'PrimeVids', path: 'nextgencloudfabric' }
-                ],
-                3000
-            );
             return {
-                sources: mergeProviderSources(sources, v2.sources),
-                subtitles: v2.subtitles,
+                sources: mergeProviderSources(riveSources, hexaSources, v2Sources),
+                subtitles: v2Subs,
                 diagnostics: []
             };
         } catch {
-            return { sources, subtitles: [], diagnostics: [] };
+            return { sources: [], subtitles: [], diagnostics: [] };
         }
     }
 

@@ -8,6 +8,8 @@ import type {
 import { trendimovies } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
+    resolveCinemaArmyNative,
+    resolveVidlinkNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -31,7 +33,7 @@ export class TrendiMoviesProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -40,7 +42,7 @@ export class TrendiMoviesProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -53,7 +55,7 @@ export class TrendiMoviesProvider extends BaseProvider {
             try {
                 const links: any = await Promise.race([
                     (trendimovies as any).getDownloads(media.tmdbId, media.type, season, episode),
-                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2800))
+                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1800))
                 ]);
 
                 if (Array.isArray(links)) {
@@ -79,16 +81,27 @@ export class TrendiMoviesProvider extends BaseProvider {
             return sources;
         })();
 
+        const caTask = resolveCinemaArmyNative(media, this.id, this.name, 3800).catch(() => [] as Source[]);
+
+        const vlTask = resolveVidlinkNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            3600
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
+
         const v2Task = resolveVidnestV2(
             media,
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
             [
-                { name: 'Direct HD', path: 'flixhq' },
-                { name: 'Cloud HD', path: 'nextgencloudfabric' }
+                { name: 'Trendi Lamda', path: 'ophim' },
+                { name: 'Trendi Prime', path: 'rpmvid' },
+                { name: 'Trendi MKV', path: 'vidzee' }
             ],
-            2800
+            3000
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const riveTask = resolveRiveStreamClean(
@@ -96,13 +109,20 @@ export class TrendiMoviesProvider extends BaseProvider {
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            2800
+            2400
         ).catch(() => [] as Source[]);
 
-        const [directSources, v2, riveSources] = await Promise.all([directTask, v2Task, riveTask]);
-        const merged = mergeProviderSources(directSources, v2.sources, riveSources);
+        const [directSources, caSources, vl, v2, riveSources] = await Promise.all([
+            directTask,
+            caTask,
+            vlTask,
+            v2Task,
+            riveTask
+        ]);
+        const merged = mergeProviderSources(directSources, caSources, vl.sources, v2.sources, riveSources);
+        const subtitles = v2.subtitles.length > 0 ? v2.subtitles : vl.subtitles;
 
-        return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
+        return { sources: merged, subtitles, diagnostics: [] };
     }
 
     async healthCheck(): Promise<boolean> {

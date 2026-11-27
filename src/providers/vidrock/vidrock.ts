@@ -72,9 +72,10 @@ export class VidrockProvider extends BaseProvider {
             (u, h) => this.createProxyUrl(u, h),
             [
                 { name: 'Atlas Lamda', path: 'ophim' },
-                { name: 'Orion Prime', path: 'rpmvid' }
+                { name: 'Orion Prime', path: 'rpmvid' },
+                { name: 'Astra MKV', path: 'vidzee' }
             ],
-            2400
+            2800
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const [nativeSources, v2] = await Promise.all([nativeTask, v2Task]);

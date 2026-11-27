@@ -57,7 +57,7 @@ export class VidlinkProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3000
+                3800
             ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
             resolveVidnestV2(
                 media,
@@ -66,9 +66,10 @@ export class VidlinkProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 [
                     { name: 'Hexa Lamda', path: 'ophim' },
-                    { name: 'Hexa Prime', path: 'rpmvid' }
+                    { name: 'Hexa Prime', path: 'rpmvid' },
+                    { name: 'Direct MKV', path: 'vidzee' }
                 ],
-                2400
+                2800
             ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
             resolveRiveStreamClean(
                 media,

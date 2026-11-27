@@ -53,14 +53,14 @@ export class VideasyProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                4200
+                4400
             ),
             resolveVidlinkNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2800
+                3600
             ),
             resolveVidnestV2(
                 media,
@@ -69,16 +69,17 @@ export class VideasyProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 [
                     { name: 'Neon Lamda', path: 'ophim' },
-                    { name: 'Cypher MP4', path: 'moviesapi' }
+                    { name: 'Cypher Prime', path: 'rpmvid' },
+                    { name: 'Neon MKV', path: 'vidzee' }
                 ],
-                2600
+                3000
             ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2600
+                2400
             )
         ]);
 

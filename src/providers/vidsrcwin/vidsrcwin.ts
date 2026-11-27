@@ -10,7 +10,8 @@ import { getSourceType } from '../../utils/streamType.js';
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
-    resolveRiveStreamClean
+    resolveCinemaArmyNative,
+    mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
 export class VidSrcWinProvider extends BaseProvider {
@@ -31,7 +32,7 @@ export class VidSrcWinProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
@@ -40,42 +41,39 @@ export class VidSrcWinProvider extends BaseProvider {
         return Promise.race([
             this.fetchSources(media),
             new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
+                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
             )
         ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         const { season, episode } = getMediaSeasonEpisode(media);
-        const sources: Source[] = [];
+        const purSources: Source[] = [];
 
-        // Run VidNest v2 and PurStream in parallel for sub-2s resolution
-        const [v2Settled, purSettled] = await Promise.allSettled([
+        const [v2Settled, purSettled, caSettled] = await Promise.allSettled([
             resolveVidnestV2(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Main HD', path: 'flixhq' },
-                    { name: 'Cloud HD', path: 'nextgencloudfabric' }
+                    { name: 'Main Lamda', path: 'ophim' },
+                    { name: 'Win Prime', path: 'rpmvid' },
+                    { name: 'Win MKV', path: 'vidzee' }
                 ],
-                3200
+                3000
             ),
             Promise.race([
                 purstream.fetchSources(media.tmdbId, media.type, season, episode),
                 new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))
-            ])
+            ]),
+            resolveCinemaArmyNative(media, this.id, this.name, 3600)
         ]);
-
-        if (v2Settled.status === 'fulfilled' && v2Settled.value.sources.length > 0) {
-            sources.push(...v2Settled.value.sources);
-        }
 
         if (purSettled.status === 'fulfilled' && Array.isArray((purSettled.value as any)?.sources)) {
             for (const src of (purSettled.value as any).sources) {
                 if (!src?.url) continue;
-                sources.push({
+                purSources.push({
                     url: src.url,
                     quality: src.quality || '1080p',
                     type: getSourceType(src.url, src.isM3U8),
@@ -89,20 +87,15 @@ export class VidSrcWinProvider extends BaseProvider {
             }
         }
 
-        if (sources.length > 0) {
-            const subtitles = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-            return { sources, subtitles, diagnostics: [] };
-        }
+        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
+        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
+        const caSources = caSettled.status === 'fulfilled' ? caSettled.value : [];
 
-        // Fallback: Clean RiveStream
-        const riveSources = await resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3000
-        );
-        return { sources: riveSources, subtitles: [], diagnostics: [] };
+        return {
+            sources: mergeProviderSources(purSources, v2Sources, caSources),
+            subtitles: v2Subs,
+            diagnostics: []
+        };
     }
 
     async healthCheck(): Promise<boolean> {

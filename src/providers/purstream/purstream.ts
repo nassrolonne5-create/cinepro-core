@@ -51,9 +51,10 @@ export class PurstreamProvider extends BaseProvider {
             (u, h) => this.createProxyUrl(u, h),
             [
                 { name: 'PurStream Lamda', path: 'ophim' },
-                { name: 'PurStream MP4', path: 'moviesapi' }
+                { name: 'PurStream Prime', path: 'rpmvid' },
+                { name: 'PurStream MKV', path: 'vidzee' }
             ],
-            2400
+            2800
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const [nativeSources, v2] = await Promise.all([nativeTask, v2Task]);
