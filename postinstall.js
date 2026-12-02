@@ -340,11 +340,13 @@ if (fs.existsSync(proxyServiceFile)) {
             const rewrittenContent = this.rewriteManifest(manifestContent, proxyData.url, proxyData.headers);
             responseData = Buffer.from(rewrittenContent, 'utf-8');
         } else {
-            // Strip artificial 120-byte fake PNG steganography headers (e.g. tik.1x2.space) so MPEG-TS sync byte (0x47) aligns at offset 0
-            if (responseData.length > 120 &&
-                responseData[0] === 0x89 && responseData[1] === 0x50 && responseData[2] === 0x4E && responseData[3] === 0x47 &&
-                responseData[120] === 0x47) {
-                responseData = responseData.subarray(120);
+            // Strip artificial fake PNG/image steganography headers (offset 64, 70, 120, etc.)
+            const maxScan = Math.min(responseData.length - 189, 512);
+            for (let i = 0; i <= maxScan; i++) {
+                if (responseData[i] === 0x47 && responseData[i + 188] === 0x47) {
+                    if (i > 0) responseData = responseData.subarray(i);
+                    break;
+                }
             }
         }
         
@@ -353,6 +355,10 @@ if (fs.existsSync(proxyServiceFile)) {
             outContentType = 'video/mp2t';
         }
         if (false) {`
+        );
+        code = code.replace(
+            "const contentLength = response.headers.get('content-length');\n        if (contentLength) {\n            headersOut['Content-Length'] = contentLength;\n        }",
+            "headersOut['Content-Length'] = String(responseData.length);"
         );
         code = code.replace(
             "contentType: contentType || this.getMimeType(proxyData.url),",

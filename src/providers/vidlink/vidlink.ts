@@ -9,6 +9,8 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveVidlinkNative,
+    resolveMeowTvNative,
+    resolvePurstreamNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -50,15 +52,28 @@ export class VidlinkProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        // Run native 150ms VidLink API in parallel with verified secondary backends so fast native streams are never dropped
-        const [nativeRes, v2Res, riveRes] = await Promise.all([
+        const [nativeRes, meowRes, purRes, v2Res, riveRes] = await Promise.all([
             resolveVidlinkNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3200
+            ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
+            resolveMeowTvNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 3800
             ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
+            resolvePurstreamNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3400
+            ).catch(() => [] as Source[]),
             resolveVidnestV2(
                 media,
                 this.id,
@@ -80,8 +95,8 @@ export class VidlinkProvider extends BaseProvider {
             ).catch(() => [] as Source[])
         ]);
 
-        const merged = mergeProviderSources(nativeRes.sources, v2Res.sources, riveRes);
-        const subtitles = nativeRes.subtitles.length > 0 ? nativeRes.subtitles : v2Res.subtitles;
+        const merged = mergeProviderSources(nativeRes.sources, meowRes.sources, purRes, v2Res.sources, riveRes);
+        const subtitles = [...nativeRes.subtitles, ...meowRes.subtitles, ...v2Res.subtitles];
 
         return {
             sources: merged,

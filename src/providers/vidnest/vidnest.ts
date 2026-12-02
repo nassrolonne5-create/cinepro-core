@@ -7,7 +7,8 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
-    resolveVidlinkNative,
+    resolveMeowTvNative,
+    resolvePurstreamNative,
     resolveRiveStreamClean,
     mergeProviderSources
 } from '../../utils/vidnestV2.js';
@@ -44,7 +45,7 @@ export class VidnestProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [v2, vl, riveSources] = await Promise.all([
+        const [v2, meow, purSources, riveSources] = await Promise.all([
             resolveVidnestV2(
                 media,
                 this.id,
@@ -57,13 +58,20 @@ export class VidnestProvider extends BaseProvider {
                 ],
                 3200
             ).catch(() => ({ sources: [], subtitles: [] })),
-            resolveVidlinkNative(
+            resolveMeowTvNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3600
+                3800
             ).catch(() => ({ sources: [], subtitles: [] })),
+            resolvePurstreamNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3400
+            ).catch(() => []),
             resolveRiveStreamClean(
                 media,
                 this.id,
@@ -74,8 +82,8 @@ export class VidnestProvider extends BaseProvider {
         ]);
 
         return {
-            sources: mergeProviderSources(v2.sources, vl.sources, riveSources),
-            subtitles: v2.subtitles.length > 0 ? v2.subtitles : vl.subtitles,
+            sources: mergeProviderSources(v2.sources, meow.sources, purSources, riveSources),
+            subtitles: meow.subtitles.length > 0 ? meow.subtitles : v2.subtitles,
             diagnostics: []
         };
     }

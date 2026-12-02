@@ -1,4 +1,3 @@
-import { getSourceType } from '../../utils/streamType.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -7,12 +6,11 @@ import type {
     Source,
     Subtitle
 } from '@omss/framework';
-import { lmscript } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
-    isCleanEnglishStream,
+    resolveLmscriptNative,
+    resolvePurstreamNative,
     resolveVidnestV2,
-    resolveVidlinkNative,
     resolveRiveStreamClean,
     mergeProviderSources
 } from '../../utils/vidnestV2.js';
@@ -49,81 +47,46 @@ export class LmscriptProvider extends BaseProvider {
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const { season, episode } = getMediaSeasonEpisode(media);
+        getMediaSeasonEpisode(media);
 
-        const nativeTask = (async () => {
-            const sources: Source[] = [];
-            if (media.type === 'tv') {
-                return sources;
-            }
-            try {
-                const data: any = await Promise.race([
-                    lmscript.fetchSources(media.tmdbId, media.type, season, episode),
-                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3200))
-                ]);
-                if (Array.isArray(data?.sources) && data.sources.length > 0) {
-                    const headers = data.headers || {};
-                    const seen = new Set<string>();
-                    let idx = 0;
-                    for (const src of data.sources) {
-                        if (!src?.url || seen.has(src.url) || !isCleanEnglishStream(src.url, src.server, src.quality)) continue;
-                        seen.add(src.url);
-                        idx++;
-                        const proxiedUrl = Object.keys(headers).length > 0
-                            ? this.createProxyUrl(src.url, headers)
-                            : src.url;
-                        const sLabel = src.server || `AES Stream ${idx}`;
-                        sources.push({
-                            url: proxiedUrl,
-                            quality: src.quality || '1080p',
-                            type: getSourceType(src.url, src.isM3U8),
-                            server: sLabel,
-                            audioTracks: [{ language: 'en', label: 'English' }],
-                            provider: {
-                                name: `${this.name} (${sLabel})`,
-                                id: `${this.id}-${idx}`
-                            }
-                        });
-                    }
-                }
-            } catch {}
-            return sources;
-        })();
+        const [nativeSources, purSources, v2, riveSources] = await Promise.all([
+            resolveLmscriptNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3600
+            ).catch(() => [] as Source[]),
+            resolvePurstreamNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3400
+            ).catch(() => [] as Source[]),
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'Script Lamda', path: 'ophim' },
+                    { name: 'Script Prime', path: 'rpmvid' },
+                    { name: 'Script MKV', path: 'vidzee' }
+                ],
+                2800
+            ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
+            resolveRiveStreamClean(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                2400
+            ).catch(() => [] as Source[])
+        ]);
 
-        const v2Task = resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'Script Lamda', path: 'ophim' },
-                { name: 'Script Prime', path: 'rpmvid' },
-                { name: 'Script MKV', path: 'vidzee' }
-            ],
-            2800
-        ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] }));
-
-        const vlTask = resolveVidlinkNative(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            3600
-        ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] }));
-
-        const riveTask = resolveRiveStreamClean(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            2400
-        ).catch(() => [] as Source[]);
-
-        const [nativeSources, v2, vl, riveSources] = await Promise.all([nativeTask, v2Task, vlTask, riveTask]);
-        const merged = mergeProviderSources(nativeSources, vl.sources, v2.sources, riveSources);
-        const subtitles = v2.subtitles.length > 0 ? v2.subtitles : vl.subtitles;
-
-        return { sources: merged, subtitles, diagnostics: [] };
+        const merged = mergeProviderSources(nativeSources, purSources, v2.sources, riveSources);
+        return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
     }
 
     async healthCheck(): Promise<boolean> {

@@ -8,7 +8,7 @@ import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
     resolveCinemaArmyNative,
-    resolveVidlinkNative,
+    resolvePurstreamNative,
     mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
@@ -47,7 +47,7 @@ export class ConsumetHiAnimeProvider extends BaseProvider {
     private async extractSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [v2, caSources, vl] = await Promise.all([
+        const [v2, caSources, purSources] = await Promise.all([
             resolveVidnestV2(
                 media,
                 this.id,
@@ -61,18 +61,18 @@ export class ConsumetHiAnimeProvider extends BaseProvider {
                 3000
             ).catch(() => ({ sources: [], subtitles: [] })),
             resolveCinemaArmyNative(media, this.id, this.name, 3600).catch(() => []),
-            resolveVidlinkNative(
+            resolvePurstreamNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3600
-            ).catch(() => ({ sources: [], subtitles: [] }))
+                3400
+            ).catch(() => [])
         ]);
 
         return {
-            sources: mergeProviderSources(v2.sources, caSources, vl.sources),
-            subtitles: v2.subtitles.length > 0 ? v2.subtitles : vl.subtitles,
+            sources: mergeProviderSources(v2.sources, caSources, purSources),
+            subtitles: v2.subtitles,
             diagnostics: []
         };
     }

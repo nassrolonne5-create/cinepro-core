@@ -8,8 +8,8 @@ import type {
 } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
-    resolveVidlinkNative,
-    resolveHexaNative,
+    resolveMeowTvNative,
+    resolveVidupNative,
     resolveVidnestV2,
     mergeProviderSources
 } from '../../utils/vidnestV2.js';
@@ -48,20 +48,20 @@ export class EmbedSuProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [vlSettled, hexaSettled, v2Settled] = await Promise.allSettled([
-            resolveVidlinkNative(
+        const [meowSettled, upSettled, v2Settled] = await Promise.allSettled([
+            resolveMeowTvNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3600
+                4000
             ),
-            resolveHexaNative(
+            resolveVidupNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                4400
+                4600
             ),
             resolveVidnestV2(
                 media,
@@ -77,15 +77,16 @@ export class EmbedSuProvider extends BaseProvider {
             )
         ]);
 
-        const vlSources = vlSettled.status === 'fulfilled' ? vlSettled.value.sources : ([] as Source[]);
-        const vlSubs = vlSettled.status === 'fulfilled' ? vlSettled.value.subtitles : ([] as Subtitle[]);
-        const hexaSources = hexaSettled.status === 'fulfilled' ? hexaSettled.value.sources : ([] as Source[]);
+        const meowSources = meowSettled.status === 'fulfilled' ? meowSettled.value.sources : ([] as Source[]);
+        const meowSubs = meowSettled.status === 'fulfilled' ? meowSettled.value.subtitles : ([] as Subtitle[]);
+        const upSources = upSettled.status === 'fulfilled' ? upSettled.value.sources : ([] as Source[]);
+        const upSubs = upSettled.status === 'fulfilled' ? upSettled.value.subtitles : ([] as Subtitle[]);
         const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
         const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
 
         return {
-            sources: mergeProviderSources(hexaSources, vlSources, v2Sources),
-            subtitles: [...vlSubs, ...v2Subs],
+            sources: mergeProviderSources(meowSources, upSources, v2Sources),
+            subtitles: [...meowSubs, ...upSubs, ...v2Subs],
             diagnostics: []
         };
     }

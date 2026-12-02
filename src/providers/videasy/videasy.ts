@@ -9,7 +9,8 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveCinejoyNative,
-    resolveVidlinkNative,
+    resolveLmscriptNative,
+    resolvePurstreamNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -47,7 +48,7 @@ export class VideasyProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [cjSettled, vlSettled, v2Settled, riveSettled] = await Promise.allSettled([
+        const [cjSettled, lmSettled, purSettled, v2Settled, riveSettled] = await Promise.allSettled([
             resolveCinejoyNative(
                 media,
                 this.id,
@@ -55,12 +56,19 @@ export class VideasyProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 4400
             ),
-            resolveVidlinkNative(
+            resolveLmscriptNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3600
+                3400
+            ),
+            resolvePurstreamNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3400
             ),
             resolveVidnestV2(
                 media,
@@ -85,15 +93,15 @@ export class VideasyProvider extends BaseProvider {
 
         const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : ([] as Source[]);
         const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : ([] as Subtitle[]);
-        const vlSources = vlSettled.status === 'fulfilled' ? vlSettled.value.sources : ([] as Source[]);
-        const vlSubs = vlSettled.status === 'fulfilled' ? vlSettled.value.subtitles : ([] as Subtitle[]);
+        const lmSources = lmSettled.status === 'fulfilled' ? lmSettled.value : ([] as Source[]);
+        const purSources = purSettled.status === 'fulfilled' ? purSettled.value : ([] as Source[]);
         const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
         const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
         const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : ([] as Source[]);
 
         return {
-            sources: mergeProviderSources(cjSources, vlSources, v2Sources, riveSources),
-            subtitles: [...cjSubs, ...vlSubs, ...v2Subs],
+            sources: mergeProviderSources(cjSources, lmSources, purSources, v2Sources, riveSources),
+            subtitles: [...cjSubs, ...v2Subs],
             diagnostics: []
         };
     }

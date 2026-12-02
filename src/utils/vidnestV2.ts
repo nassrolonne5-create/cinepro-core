@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { ProviderMediaObject, Source, Subtitle } from '@omss/framework';
-import { rivestream, configure } from 'kaizoku-core';
+import { rivestream, purstream, lmscript, configure } from 'kaizoku-core';
 import { getSourceType } from './streamType.js';
 import { unwrapAndBuildProxyUrl } from '../providers/rivestream/rivestream.js';
 
@@ -12,6 +12,179 @@ try {
         : '5201b54eb0968700e693a30576d7d4dc';
     configure({ tmdbApiKey });
 } catch {}
+
+const PLAYABLE_CACHE_TTL_MS = 3 * 60 * 1000;
+const playableCache = new Map<string, { ok: boolean; expiresAt: number }>();
+const playableInFlight = new Map<string, Promise<boolean>>();
+
+function hasVideoWrapperSignature(buf: Buffer): boolean {
+    if (buf.length < 4) return false;
+    // MPEG-TS sync stride or byte 0
+    if (buf[0] === 0x47) return true;
+    const maxScan = Math.min(buf.length - 189, 512);
+    for (let i = 0; i <= maxScan; i++) {
+        if (buf[i] === 0x47 && buf[i + 188] === 0x47) return true;
+    }
+    // Check common PNG wrapper offsets for short chunks
+    for (const off of [64, 70, 120]) {
+        if (buf.length > off + 1 && buf[0] === 0x89 && buf[1] === 0x50 && buf[off] === 0x47) return true;
+    }
+    // fMP4 box (ftyp / styp / moof / sidx / moov)
+    const maxMp4Scan = Math.min(buf.length - 8, 512);
+    for (let i = 0; i <= maxMp4Scan; i++) {
+        const tag = buf.toString('ascii', i + 4, i + 8);
+        if (tag === 'ftyp' || tag === 'styp' || tag === 'moof' || tag === 'sidx' || tag === 'moov') {
+            const boxSize = buf.readUInt32BE(i);
+            if (boxSize >= 8 && boxSize <= 64 * 1024 * 1024) return true;
+        }
+    }
+    // Matroska / WebM EBML header
+    for (let i = 0; i <= Math.min(buf.length - 4, 64); i++) {
+        if (buf[i] === 0x1a && buf[i + 1] === 0x45 && buf[i + 2] === 0xdf && buf[i + 3] === 0xa3) return true;
+    }
+    return false;
+}
+
+async function readBoundedPrefix(res: Response, maxBytes: number = 65536): Promise<Buffer> {
+    if (!res.body) return Buffer.alloc(0);
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+        while (total < maxBytes) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            chunks.push(value);
+            total += value.byteLength;
+            if (total >= maxBytes) {
+                try { await reader.cancel(); } catch {}
+                break;
+            }
+        }
+    } catch {
+        // Return whatever was read before close
+    }
+    return Buffer.concat(chunks, Math.min(total, maxBytes));
+}
+
+/**
+ * Verifies in 1–3 hops that an upstream stream or HLS playlist actually yields playable media bytes.
+ * Rejects 403/404/410/428/5xx, HTML/JSON error pages, and <= 512B dummy PNGs.
+ */
+export async function verifyPlayableStream(
+    url: string,
+    headers: Record<string, string> = {},
+    timeoutMs: number = 3000
+): Promise<boolean> {
+    if (!url || !isCleanEnglishStream(url)) return false;
+    const now = Date.now();
+    const cached = playableCache.get(url);
+    if (cached && cached.expiresAt > now) return cached.ok;
+    if (playableInFlight.has(url)) return playableInFlight.get(url)!;
+
+    const job = (async () => {
+        const reqHeaders: Record<string, string> = {
+            'User-Agent': DEFAULT_UA,
+            ...headers
+        };
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const looksPlaylist = /\.(m3u8|mpd)(\?|$)|master\.txt|index\.txt|playlist\.txt/i.test(url);
+            let res = await fetch(url, {
+                headers: looksPlaylist ? reqHeaders : { ...reqHeaders, Range: 'bytes=0-4096' },
+                redirect: 'follow',
+                signal: controller.signal
+            });
+            if (res.status === 416 && !looksPlaylist) {
+                res = await fetch(url, {
+                    headers: reqHeaders,
+                    redirect: 'follow',
+                    signal: controller.signal
+                });
+            }
+            if (!res.ok) return false;
+            const ctype = (res.headers.get('content-type') || '').toLowerCase();
+            if (ctype.includes('text/html') || ctype.includes('application/json')) return false;
+
+            const buf = await readBoundedPrefix(res, 65536);
+            if (buf.length === 0) return false;
+
+            const headStr = buf.subarray(0, 64).toString('utf8');
+            if (headStr.includes('<html') || headStr.includes('<!DOCTYPE') || headStr.includes('WRONG HASH')) {
+                return false;
+            }
+
+            // Check if HLS playlist -> follow master -> variant -> 1st segment
+            if (headStr.trimStart().startsWith('#EXT')) {
+                let text = buf.toString('utf8');
+                let baseUrl = res.url || url;
+
+                if (text.includes('#EXT-X-STREAM-INF')) {
+                    const variantLine = text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+                    if (!variantLine) return false;
+                    const variantUrl = new URL(variantLine, baseUrl).toString();
+                    if (!isCleanEnglishStream(variantUrl)) return false;
+                    const vRes = await fetch(variantUrl, {
+                        headers: reqHeaders,
+                        redirect: 'follow',
+                        signal: controller.signal
+                    });
+                    if (!vRes.ok) return false;
+                    text = await vRes.text();
+                    baseUrl = vRes.url || variantUrl;
+                    if (!text.includes('#EXT')) return false;
+                }
+
+                // Follow first segment (or init map) from media playlist; readBoundedPrefix stops cleanly after 4KB without sending Range (avoids 416 on zestcdn etc.)
+                let segLine = text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+                if (!segLine) {
+                    const mapMatch = text.match(/#EXT-X-MAP:[^\n]*URI="([^"]+)"/i);
+                    if (mapMatch?.[1]) segLine = mapMatch[1];
+                }
+                if (!segLine) return false;
+                const segUrl = new URL(segLine, baseUrl).toString();
+                if (!isCleanEnglishStream(segUrl)) return false;
+
+                const sRes = await fetch(segUrl, {
+                    headers: reqHeaders,
+                    redirect: 'follow',
+                    signal: controller.signal
+                });
+                if (!sRes.ok) return false;
+                const sType = (sRes.headers.get('content-type') || '').toLowerCase();
+                if (sType.includes('text/html') || sType.includes('application/json')) return false;
+                const sBuf = await readBoundedPrefix(sRes, 4096);
+                if (sBuf.length <= 512 && sBuf[0] === 0x89 && sBuf[1] === 0x50 && !hasVideoWrapperSignature(sBuf)) {
+                    return false;
+                }
+                return sBuf.length > 0;
+            }
+
+            // Reject 70-byte / small dummy PNGs or fake HTML pages on direct binary endpoints
+            if (buf.length <= 512 && buf[0] === 0x89 && buf[1] === 0x50 && !hasVideoWrapperSignature(buf)) {
+                return false;
+            }
+            return true;
+        } catch {
+            return false;
+        } finally {
+            clearTimeout(timer);
+        }
+    })();
+
+    playableInFlight.set(url, job);
+    try {
+        const ok = await job;
+        playableCache.set(url, {
+            ok,
+            expiresAt: Date.now() + (ok ? PLAYABLE_CACHE_TTL_MS : 60 * 1000)
+        });
+        return ok;
+    } finally {
+        playableInFlight.delete(url);
+    }
+}
 
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 const ENC_DEC_API = 'https://enc-dec.app/api';
@@ -146,8 +319,15 @@ export function isCleanEnglishStream(url: string, server: string = '', quality: 
         u.includes('bestx.stream') ||
         u.includes('appnumber.top') ||
         u.includes('steman.cyou') ||
-        u.includes('cdn1.ngcloud.app') ||
-        u.includes('cdn2.ngcloud.app') ||
+        u.includes('.ngcloud.app') ||
+        u.includes('hakunaymatata.com') ||
+        u.includes('suprox.xpass.top') ||
+        u.includes('m4mb.1x2.space') ||
+        u.includes('cfbw.p2l.workers.dev') ||
+        u.includes('fetch8.flixcloud.cc') ||
+        u.includes('vercetti.org') ||
+        u.includes('wetki450sit.com') ||
+        u.includes('workerscloud32.workers.dev') ||
         u.includes('willowgrovelearning.store') ||
         u.includes('maplebrookdesignstudio.shop') ||
         u.includes('hlnom.com') ||
@@ -323,8 +503,9 @@ export async function resolveVidnestV2(
             if (typeof data.url === 'string' && isCleanEnglishStream(data.url, b.name, data.quality)) {
                 if (!seenUrls.has(data.url)) {
                     seenUrls.add(data.url);
-                    const finalUrl = (!data.url.toLowerCase().includes('streamflixserver.site') && data.headers && Object.keys(data.headers).length > 0)
-                        ? createProxyFn(data.url, data.headers)
+                    const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(data.url);
+                    const finalUrl = (!data.url.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || (data.headers && Object.keys(data.headers).length > 0)))
+                        ? createProxyFn(data.url, data.headers || {})
                         : data.url;
                     sources.push({
                         url: finalUrl,
@@ -385,7 +566,8 @@ export async function resolveVidnestV2(
                 idx++;
 
                 const sHeaders = s.headers || data.headers || {};
-                const finalUrl = (!rawUrl.toLowerCase().includes('streamflixserver.site') && Object.keys(sHeaders).length > 0)
+                const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(rawUrl);
+                const finalUrl = (!rawUrl.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || Object.keys(sHeaders).length > 0))
                     ? createProxyFn(rawUrl, sHeaders)
                     : rawUrl;
                 const sLabel = idx === 1 ? b.name : `${b.name} ${idx}`;
@@ -471,40 +653,55 @@ export async function resolveVidlinkNative(
     const subtitles: Subtitle[] = [];
     if (!stream) return { sources, subtitles };
 
+    const candidateChecks: Array<Promise<Source | null>> = [];
+
     if (stream.qualities && typeof stream.qualities === 'object') {
         const entries = Object.entries(stream.qualities) as [string, any][];
-        // Sort highest resolution first (1080 -> 720 -> 480 -> 360)
         entries.sort((a, b) => (parseInt(b[0], 10) || 0) - (parseInt(a[0], 10) || 0));
         for (const [q, details] of entries) {
             if (details?.url && isCleanEnglishStream(details.url, 'Direct', q)) {
-                const qLabel = q.includes('p') ? q : `${q}p`;
-                sources.push({
-                    url: details.url,
-                    quality: qLabel,
-                    type: getSourceType(details.url, details.type === 'hls' || details.url.includes('.m3u8')),
-                    server: `Direct ${qLabel}`,
-                    audioTracks: [{ language: 'en', label: 'English' }],
-                    provider: {
-                        name: `${providerName} (Direct ${qLabel})`,
-                        id: `${providerId}-direct-${qLabel.toLowerCase()}`
-                    }
-                });
+                candidateChecks.push((async () => {
+                    const ok = await verifyPlayableStream(details.url, VL_HEADERS, 2200);
+                    if (!ok) return null;
+                    const qLabel = q.includes('p') ? q : `${q}p`;
+                    return {
+                        url: details.url,
+                        quality: qLabel,
+                        type: getSourceType(details.url, details.type === 'hls' || details.url.includes('.m3u8')),
+                        server: `Direct ${qLabel}`,
+                        audioTracks: [{ language: 'en', label: 'English' }],
+                        provider: {
+                            name: `${providerName} (Direct ${qLabel})`,
+                            id: `${providerId}-direct-${qLabel.toLowerCase()}`
+                        }
+                    } as Source;
+                })());
             }
         }
     }
 
     if (typeof stream.playlist === 'string' && isCleanEnglishStream(stream.playlist, 'HLS Master')) {
-        sources.push({
-            url: createProxyFn(stream.playlist, VL_HEADERS),
-            quality: '1080p',
-            type: 'hls',
-            server: 'HLS Master',
-            audioTracks: [{ language: 'en', label: 'English' }],
-            provider: {
-                name: `${providerName} (HLS Master)`,
-                id: `${providerId}-hls`
-            }
-        });
+        const plUrl = stream.playlist;
+        candidateChecks.push((async () => {
+            const ok = await verifyPlayableStream(plUrl, VL_HEADERS, 2200);
+            if (!ok) return null;
+            return {
+                url: createProxyFn(plUrl, VL_HEADERS),
+                quality: '1080p',
+                type: 'hls',
+                server: 'HLS Master',
+                audioTracks: [{ language: 'en', label: 'English' }],
+                provider: {
+                    name: `${providerName} (HLS Master)`,
+                    id: `${providerId}-hls`
+                }
+            } as Source;
+        })());
+    }
+
+    const settledSources = await Promise.all(candidateChecks);
+    for (const s of settledSources) {
+        if (s) sources.push(s);
     }
 
     if (Array.isArray(stream.captions)) {
@@ -1018,14 +1215,19 @@ export async function resolveVidupNative(
     const rawItems = await Promise.race([
         rawItemsPromise,
         new Promise<Array<{ serverName: string; url: string; mp4: boolean; is4k: boolean; tracks: any[] }>>((resolve) =>
-            setTimeout(() => resolve([]), Math.min(timeoutMs, 3500))
+            setTimeout(() => resolve([]), Math.min(Math.max(timeoutMs, 3800), 5400))
         )
     ]);
 
     const sources: Source[] = [];
     const subtitles: Subtitle[] = [];
+    const reqHeaders = {
+        'User-Agent': DEFAULT_UA,
+        'Referer': `${BASE}/`,
+        'Origin': BASE
+    };
 
-    for (const item of rawItems) {
+    const verifiedItems = await Promise.all(rawItems.map(async (item) => {
         for (const t of item.tracks) {
             if (t?.file && typeof t.file === 'string' && t.file.startsWith('http')) {
                 subtitles.push({
@@ -1036,7 +1238,12 @@ export async function resolveVidupNative(
                 } as Subtitle);
             }
         }
+        const ok = await verifyPlayableStream(item.url, reqHeaders, 2400);
+        return ok ? item : null;
+    }));
 
+    for (const item of verifiedItems) {
+        if (!item) continue;
         let finalUrl = item.url;
         if (
             !item.mp4 ||
@@ -1044,11 +1251,7 @@ export async function resolveVidupNative(
             finalUrl.includes('zenoak.top') ||
             finalUrl.includes('peakpine.top')
         ) {
-            finalUrl = createProxyFn(finalUrl, {
-                'User-Agent': DEFAULT_UA,
-                'Referer': `${BASE}/`,
-                'Origin': BASE
-            });
+            finalUrl = createProxyFn(finalUrl, reqHeaders);
         }
 
         const quality = item.is4k || item.serverName.includes('4K') ? '4K' : '1080p';
@@ -1223,15 +1426,19 @@ export async function resolveIcefyNative(
                     const serverList = JSON.parse(decipher.update(rawBuffer.subarray(12, rawBuffer.length - 16), undefined, 'utf8') + decipher.final('utf8'));
 
                     if (!Array.isArray(serverList)) return { items, subs };
-                    // Target verified working fast HLS servers first (TIK, VIP, FIL, WIS 3), skipping broken LUL/MOL/BIG/MIX/TAP
+                    // Include TOK and LUL (verified working), prioritize fastest clean HLS servers, verify 3-hop playback
                     const targets = serverList
-                        .filter((s: any) => s?.url && /^(TIK|VIP|FIL|WIS|BOX|FEB|ARA)/i.test(String(s.name || '')))
+                        .filter((s: any) => s?.url && /^(TOK|TIK|VIP|FIL|LUL|WIS|BOX|FEB|ARA)/i.test(String(s.name || '')))
                         .sort((a: any, b: any) => {
-                            const score = (n: string) => (/^(TIK|VIP|FIL)/i.test(n) ? 0 : 1);
+                            const score = (n: string) => (/^(TOK|TIK|LUL)/i.test(n) ? 0 : /^(VIP|FIL)/i.test(n) ? 1 : 2);
                             return score(String(a.name)) - score(String(b.name));
                         })
-                        .slice(0, 8);
+                        .slice(0, 14);
 
+                    const streamCheckHeaders = {
+                        'User-Agent': DEFAULT_UA,
+                        'Referer': `${BASE}/`
+                    };
                     const seenFiles = new Set<string>();
                     await Promise.allSettled(targets.map(async (srv: any) => {
                         try {
@@ -1245,6 +1452,10 @@ export async function resolveIcefyNative(
                             if (!file || typeof file !== 'string' || !file.startsWith('http')) return;
                             if (seenFiles.has(file) || !isCleanEnglishStream(file, srv.name)) return;
                             seenFiles.add(file);
+
+                            const playable = await verifyPlayableStream(file, streamCheckHeaders, 2400);
+                            if (!playable) return;
+
                             const entry = { serverName: String(srv.name || 'HD'), file };
                             items.push(entry);
                             partialItems.push(entry);
@@ -1258,7 +1469,7 @@ export async function resolveIcefyNative(
 
         const settled = await Promise.race([
             fullJob,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2400), 4200)))
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2600), 4600)))
         ]);
         resolvedPayload = settled && settled.items.length > 0 ? settled : { items: partialItems, subs: partialSubs };
     }
@@ -1389,6 +1600,275 @@ export async function resolveCinemaArmyNative(
     } as Source));
 }
 
+/**
+ * Resolves native MeowTV streams (api.meowtv.ru ticket + dec-meowtv + rezesubs VTT).
+ */
+export async function resolveMeowTvNative(
+    media: ProviderMediaObject,
+    providerId: string,
+    providerName: string,
+    createProxyFn: (url: string, headers?: Record<string, string>) => string,
+    timeoutMs: number = 4200
+): Promise<{ sources: Source[]; subtitles: Subtitle[] }> {
+    const { season, episode } = getMediaSeasonEpisode(media);
+    const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
+    const MT_BASE = 'https://api.meowtv.ru';
+    const MT_HEADERS = {
+        'User-Agent': DEFAULT_UA,
+        'Origin': 'https://meowtv.ru',
+        'Referer': 'https://meowtv.ru/'
+    };
+    const cacheKey = `meowtv:${segmentKey}`;
+    const cached = upstreamCache.get(cacheKey);
+    let payload: { items: Array<{ serverName: string; url: string; headers: Record<string, string> }>; subs: Subtitle[] };
+
+    if (cached && cached.expiresAt > Date.now()) {
+        payload = cached.data;
+    } else {
+        const partialItems: Array<{ serverName: string; url: string; headers: Record<string, string> }> = [];
+        const partialSubs: Subtitle[] = [];
+
+        const rawPayloadPromise = cachedSingleFlight(
+            cacheKey,
+            async () => {
+                const items: Array<{ serverName: string; url: string; headers: Record<string, string> }> = [];
+                const subs: Subtitle[] = [];
+                const serverIds = ['english'];
+                const streamPath = media.type === 'tv'
+                    ? `/streams/tv/${media.tmdbId}/${season}/${episode}`
+                    : `/streams/movie/${media.tmdbId}`;
+                const subPath = media.type === 'tv'
+                    ? `/subs/tv/${media.tmdbId}/${season}/${episode}`
+                    : `/subs/movie/${media.tmdbId}`;
+
+                const subsTask = fetch(`${MT_BASE}${subPath}`, {
+                    headers: MT_HEADERS,
+                    signal: AbortSignal.timeout(1800)
+                })
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((arr: any) => {
+                        if (!Array.isArray(arr)) return;
+                        const seenSub = new Set<string>();
+                        for (const s of arr) {
+                            if (!s?.file || typeof s.file !== 'string' || !s.file.startsWith('http') || seenSub.has(s.file)) continue;
+                            seenSub.add(s.file);
+                            const entry = {
+                                url: s.file,
+                                language: String(s.label || 'English').slice(0, 2).toLowerCase(),
+                                label: s.label || 'English',
+                                format: s.file.endsWith('.srt') ? 'srt' : 'vtt'
+                            } as Subtitle;
+                            subs.push(entry);
+                            partialSubs.push(entry);
+                        }
+                    })
+                    .catch(() => {});
+
+                const serverTasks = serverIds.map(async (srv) => {
+                    try {
+                        const tRes = await fetch(`${MT_BASE}/streams/ticket`, {
+                            method: 'POST',
+                            headers: MT_HEADERS,
+                            signal: AbortSignal.timeout(2200)
+                        });
+                        if (!tRes.ok) return;
+                        const tJson = (await tRes.json()) as any;
+                        if (!tJson?.ticket) return;
+
+                        const sRes = await fetch(`${MT_BASE}${streamPath}?s=${encodeURIComponent(srv)}`, {
+                            headers: { ...MT_HEADERS, 'x-stream-ticket': tJson.ticket },
+                            signal: AbortSignal.timeout(2800)
+                        });
+                        if (!sRes.ok) return;
+                        const encData = await sRes.json();
+
+                        const decRes = await fetch(`${ENC_DEC_API}/dec-meowtv`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ data: encData }),
+                            signal: AbortSignal.timeout(2400)
+                        });
+                        if (!decRes.ok) return;
+                        const decJson = (await decRes.json()) as any;
+                        const candidate = decJson?.result?.streams?.[0] || decJson?.result;
+                        const streamUrl = candidate?.url;
+                        if (!streamUrl || typeof streamUrl !== 'string') return;
+                        const srvLabel = srv === 'english' ? 'Meow English' : 'Meow Peak';
+                        if (!isCleanEnglishStream(streamUrl, srvLabel)) return;
+
+                        const streamHeaders: Record<string, string> = {
+                            'User-Agent': DEFAULT_UA,
+                            ...(candidate?.headers || {})
+                        };
+                        const playable = await verifyPlayableStream(streamUrl, streamHeaders, 2500);
+                        if (!playable) return;
+
+                        const entry = {
+                            serverName: srvLabel,
+                            url: streamUrl,
+                            headers: streamHeaders
+                        };
+                        items.push(entry);
+                        partialItems.push(entry);
+                    } catch {}
+                });
+
+                await Promise.allSettled([subsTask, ...serverTasks]);
+                return { items, subs };
+            },
+            (val) => Boolean(val && Array.isArray(val.items) && val.items.length > 0)
+        );
+
+        const settled = await Promise.race([
+            rawPayloadPromise,
+            new Promise<null>((resolve) =>
+                setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2600), 4600))
+            )
+        ]);
+        payload = settled && settled.items.length > 0 ? settled : { items: partialItems, subs: partialSubs };
+    }
+
+    const sources: Source[] = (payload?.items || []).map((it) => ({
+        url: createProxyFn(it.url, it.headers),
+        quality: '1080p',
+        type: getSourceType(it.url, true),
+        server: it.serverName,
+        audioTracks: [{ language: 'en', label: 'English' }],
+        provider: {
+            name: `${providerName} (${it.serverName})`,
+            id: `${providerId}-${it.serverName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
+        }
+    }));
+
+    return { sources, subtitles: payload?.subs || [] };
+}
+
+/**
+ * Single-flight verified wrapper around PurStream (free.finepulfe.xyz HLS/TS).
+ */
+export async function resolvePurstreamNative(
+    media: ProviderMediaObject,
+    providerId: string,
+    providerName: string,
+    createProxyFn: (url: string, headers?: Record<string, string>) => string,
+    timeoutMs: number = 3600
+): Promise<Source[]> {
+    const { season, episode } = getMediaSeasonEpisode(media);
+    const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
+
+    const rawItemsPromise = cachedSingleFlight(
+        `purstream:${segmentKey}`,
+        async () => {
+            const items: Array<{ serverName: string; url: string; quality: string; isM3U8: boolean; headers: Record<string, string> }> = [];
+            try {
+                const data: any = await Promise.race([
+                    purstream.fetchSources(media.tmdbId, media.type, season, episode),
+                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3800))
+                ]);
+                const hdrs = data?.headers || {};
+                const checks = (data?.sources || []).map(async (src: any) => {
+                    if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) return null;
+                    const ok = await verifyPlayableStream(src.url, src.headers || hdrs, 2200);
+                    if (!ok) return null;
+                    return {
+                        serverName: src.server || 'PurStream HD',
+                        url: src.url,
+                        quality: src.quality || '1080p',
+                        isM3U8: Boolean(src.isM3U8 || src.url.includes('.m3u8')),
+                        headers: src.headers || hdrs
+                    };
+                });
+                const settled = await Promise.all(checks);
+                for (const s of settled) if (s) items.push(s);
+            } catch {}
+            return items;
+        },
+        (val) => Array.isArray(val) && val.length > 0
+    );
+
+    const items = await Promise.race([
+        rawItemsPromise,
+        new Promise<Array<{ serverName: string; url: string; quality: string; isM3U8: boolean; headers: Record<string, string> }>>((resolve) =>
+            setTimeout(() => resolve([]), Math.min(Math.max(timeoutMs, 2400), 4200))
+        )
+    ]);
+
+    return items.map((it) => ({
+        url: Object.keys(it.headers).length > 0 ? createProxyFn(it.url, it.headers) : it.url,
+        quality: it.quality,
+        type: getSourceType(it.url, it.isM3U8),
+        server: it.serverName,
+        audioTracks: [{ language: 'en', label: 'English' }],
+        provider: {
+            name: `${providerName} (${it.serverName})`,
+            id: `${providerId}-${it.serverName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
+        }
+    } as Source));
+}
+
+/**
+ * Single-flight verified wrapper around LMScript (movie AES HLS).
+ */
+export async function resolveLmscriptNative(
+    media: ProviderMediaObject,
+    providerId: string,
+    providerName: string,
+    createProxyFn: (url: string, headers?: Record<string, string>) => string,
+    timeoutMs: number = 3600
+): Promise<Source[]> {
+    if (media.type === 'tv') return [];
+    const { season, episode } = getMediaSeasonEpisode(media);
+
+    const rawItemsPromise = cachedSingleFlight(
+        `lmscript:movie:${media.tmdbId}`,
+        async () => {
+            const items: Array<{ serverName: string; url: string; quality: string; isM3U8: boolean; headers: Record<string, string> }> = [];
+            try {
+                const data: any = await Promise.race([
+                    lmscript.fetchSources(media.tmdbId, media.type, season, episode),
+                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3800))
+                ]);
+                const hdrs = data?.headers || {};
+                const checks = (data?.sources || []).map(async (src: any, idx: number) => {
+                    if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) return null;
+                    const ok = await verifyPlayableStream(src.url, src.headers || hdrs, 2200);
+                    if (!ok) return null;
+                    return {
+                        serverName: src.server || `AES Stream ${idx + 1}`,
+                        url: src.url,
+                        quality: src.quality || '1080p',
+                        isM3U8: Boolean(src.isM3U8 || src.url.includes('.m3u8')),
+                        headers: src.headers || hdrs
+                    };
+                });
+                const settled = await Promise.all(checks);
+                for (const s of settled) if (s) items.push(s);
+            } catch {}
+            return items;
+        },
+        (val) => Array.isArray(val) && val.length > 0
+    );
+
+    const items = await Promise.race([
+        rawItemsPromise,
+        new Promise<Array<{ serverName: string; url: string; quality: string; isM3U8: boolean; headers: Record<string, string> }>>((resolve) =>
+            setTimeout(() => resolve([]), Math.min(Math.max(timeoutMs, 2400), 4200))
+        )
+    ]);
+
+    return items.map((it, idx) => ({
+        url: Object.keys(it.headers).length > 0 ? createProxyFn(it.url, it.headers) : it.url,
+        quality: it.quality,
+        type: getSourceType(it.url, it.isM3U8),
+        server: it.serverName,
+        audioTracks: [{ language: 'en', label: 'English' }],
+        provider: {
+            name: `${providerName} (${it.serverName})`,
+            id: `${providerId}-${it.serverName.toLowerCase().replace(/[^a-z0-9]/g, '')}-${idx + 1}`
+        }
+    } as Source));
+}
+
 // Prewarm Hexa Cap PoW token at startup so first user request pays 0ms challenge latency
 getHexaCapToken().catch(() => {});
 
@@ -1418,14 +1898,15 @@ export function prewarmSharedUpstreams(media: {
         imdbId: media.imdbId || ''
     } as any;
 
-    // Prewarm verified promox.vidnest.fun backends + VidLink + Hexa + Icefy + CinemaArmy
+    // Prewarm verified upstreams in parallel on clean sockets
     fetchVidnestBackendRaw('ophim', segment, 3500).catch(() => {});
     fetchVidnestBackendRaw('rpmvid', segment, 3500).catch(() => {});
     fetchVidnestBackendRaw('vidzee', segment, 3500).catch(() => {});
-    resolveVidlinkNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 3800).catch(() => {});
-    getHexaCapToken().catch(() => {});
-    resolveHexaNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4800).catch(() => {});
-    resolveIcefyNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4000).catch(() => {});
+    resolveMeowTvNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4200).catch(() => {});
+    resolvePurstreamNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 3800).catch(() => {});
+    resolveLmscriptNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 3800).catch(() => {});
+    resolveVidupNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4600).catch(() => {});
+    resolveIcefyNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4400).catch(() => {});
     resolveCinemaArmyNative(mediaStub, 'prewarm', 'Prewarm', 3800).catch(() => {});
 
     // Prewarm CineJoy once TMDB metadata (title/year/imdbId) is available

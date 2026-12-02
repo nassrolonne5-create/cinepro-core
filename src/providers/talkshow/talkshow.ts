@@ -134,7 +134,7 @@ export class TalkShowProvider extends BaseProvider {
                     }
 
                     if (linkId) {
-                        const ajaxRes = await fetch(`${this.BASE_URL}/ajax/episode/ servers/${linkId}`.replace(' ', ''), {
+                        const ajaxRes = await fetch(`${this.BASE_URL}/ajax/episode/servers/${linkId}`, {
                             headers: {
                                 ...this.HEADERS,
                                 'X-Requested-With': 'XMLHttpRequest',

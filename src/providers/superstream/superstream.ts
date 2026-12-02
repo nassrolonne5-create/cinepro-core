@@ -9,7 +9,7 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveCinemaArmyNative,
-    resolveVidlinkNative,
+    resolveVidupNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
     mergeProviderSources
@@ -48,14 +48,14 @@ export class SuperStreamProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [caSettled, vlSettled, v2Settled, riveSettled] = await Promise.allSettled([
+        const [caSettled, upSettled, v2Settled, riveSettled] = await Promise.allSettled([
             resolveCinemaArmyNative(media, this.id, this.name, 3800),
-            resolveVidlinkNative(
+            resolveVidupNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3600
+                4600
             ),
             resolveVidnestV2(
                 media,
@@ -79,15 +79,15 @@ export class SuperStreamProvider extends BaseProvider {
         ]);
 
         const caSources = caSettled.status === 'fulfilled' ? caSettled.value : ([] as Source[]);
-        const vlSources = vlSettled.status === 'fulfilled' ? vlSettled.value.sources : ([] as Source[]);
-        const vlSubs = vlSettled.status === 'fulfilled' ? vlSettled.value.subtitles : ([] as Subtitle[]);
+        const upSources = upSettled.status === 'fulfilled' ? upSettled.value.sources : ([] as Source[]);
+        const upSubs = upSettled.status === 'fulfilled' ? upSettled.value.subtitles : ([] as Subtitle[]);
         const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
         const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
         const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : ([] as Source[]);
 
         return {
-            sources: mergeProviderSources(caSources, vlSources, v2Sources, riveSources),
-            subtitles: [...vlSubs, ...v2Subs],
+            sources: mergeProviderSources(caSources, upSources, v2Sources, riveSources),
+            subtitles: [...upSubs, ...v2Subs],
             diagnostics: []
         };
     }

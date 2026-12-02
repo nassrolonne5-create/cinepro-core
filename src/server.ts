@@ -1,4 +1,8 @@
-import { OMSSServer } from '@omss/framework';
+import dns from 'node:dns';
+process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
+try { dns.setDefaultResultOrder('ipv4first'); } catch {}
+
+import { OMSSServer, OMSSError } from '@omss/framework';
 import 'dotenv/config';
 
 // Sanitize environment variables since some platforms might inject them with inline comments
@@ -17,6 +21,8 @@ if (!process.env.TMDB_API_KEY || process.env.TMDB_API_KEY === 'your_tmdb_api_key
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
+import net from 'node:net';
 import { knownThirdPartyProxies } from './thirdPartyProxies.js';
 import { streamPatterns } from './streamPatterns.js';
 import { configure as configureKaizoku } from 'kaizoku-core';
@@ -162,8 +168,15 @@ async function main() {
                             url.includes('steman.cyou') ||
                             url.includes('onlinevisibilitysystem.site') ||
                             url.includes('highperformanceread.com') ||
-                            url.includes('cdn1.ngcloud.app') ||
-                            url.includes('cdn2.ngcloud.app') ||
+                            url.includes('.ngcloud.app') ||
+                            url.includes('hakunaymatata.com') ||
+                            url.includes('suprox.xpass.top') ||
+                            url.includes('m4mb.1x2.space') ||
+                            url.includes('cfbw.p2l.workers.dev') ||
+                            url.includes('fetch8.flixcloud.cc') ||
+                            url.includes('vercetti.org') ||
+                            url.includes('wetki450sit.com') ||
+                            url.includes('workerscloud32.workers.dev') ||
                             url.includes('willowgrovelearning.store') ||
                             url.includes('maplebrookdesignstudio.shop') ||
                             url.includes('moon.zenoak.top/s/') ||
@@ -290,6 +303,11 @@ async function main() {
                             } catch {}
                         }
 
+                        // Ensure disguised MIME Cloudflare worker playlists go through hardened proxy
+                        if (src.url && /money-\d+\.workers\.dev/i.test(src.url) && !src.url.includes('/v1/proxy')) {
+                            src.url = `${publicBaseUrl}/v1/proxy?data=${encodeURIComponent(JSON.stringify({ url: src.url, headers: {} }))}`;
+                        }
+
                         // Fix proxy baseUrl so remote clients, mobile devices, and CinePro UI connect to the real server
                         if (src.url && src.url.includes('/v1/proxy')) {
                             src.url = src.url.replace(/^https?:\/\/[^/]+(?=\/v1\/proxy)/, publicBaseUrl);
@@ -375,13 +393,17 @@ async function main() {
                                 url.includes('vidrift.net') ||
                                 url.includes('cine4k.mpddash.workers.dev') ||
                                 url.includes('nexabloom.top') ||
-                                url.includes('flixcloud.cc') ||
                                 url.includes('echovideo.to') ||
                                 url.includes('animeparadise.moe') ||
                                 url.includes('remoteconsultinggroup.site') ||
                                 url.includes('sprintspeedlight.lol') ||
                                 url.includes('finepulfe.xyz') ||
-                                url.includes('hakunaymatata.com') ||
+                                url.includes('hscow.com') ||
+                                url.includes('fcxmb.com') ||
+                                url.includes('goldenkite.top') ||
+                                url.includes('cursed.st') ||
+                                url.includes('zestcdn.click') ||
+                                url.includes('radereaudigid.cyou') ||
                                 url.includes('celestialdreamer.lol') ||
                                 url.includes('infiniteparadox.live') ||
                                 url.includes('trendimovies.com') ||
@@ -389,8 +411,7 @@ async function main() {
                                 url.includes('dragonballzfans.xyz') ||
                                 url.includes('1x2.space') ||
                                 url.includes('paretocdn.site') ||
-                                url.includes('bandarked.cyou') ||
-                                url.includes('cdn.ngcloud.app')
+                                url.includes('bandarked.cyou')
                             ) {
                                 score += 120;
                             }
@@ -398,6 +419,7 @@ async function main() {
                             // Verified English-first, Anime & Tier-1 providers receive a solid priority boost (+40)
                             if (
                                 isAnimeProvider ||
+                                provName.includes('meowtv') ||
                                 provName.includes('cinemaarmy') ||
                                 provName.includes('watchflix') ||
                                 provName.includes('trendimovies') ||
@@ -409,7 +431,7 @@ async function main() {
                                 provName.includes('vidfast') ||
                                 provName.includes('cinecat') ||
                                 provName.includes('icefy') ||
-                                provName.includes('vidlink') ||
+                                provName.includes('lmscript') ||
                                 provName.includes('vidrock') ||
                                 provName.includes('vidzee') ||
                                 provName.includes('purstream') ||
@@ -421,7 +443,8 @@ async function main() {
                                 provName.includes('vixsrc') ||
                                 provName.includes('vidup') ||
                                 provName.includes('embedsu') ||
-                                provName.includes('vidsrc')
+                                provName.includes('vidsrc') ||
+                                provName.includes('vidlink')
                             ) {
                                 score += 40;
                             }
@@ -454,8 +477,270 @@ async function main() {
         return payload;
     });
 
+    // Hardened Media Proxy: SSRF guard, dummy PNG rejection, arbitrary MPEG-TS / fMP4 / MKV wrapper stripping & fake MIME normalization
+    const proxyService = (server as any).proxyService;
+    if (proxyService) {
+        const validateProxyTargetUrl = (rawUrl: string) => {
+            let parsed: URL;
+            try {
+                parsed = new URL(rawUrl);
+            } catch {
+                throw new OMSSError('INVALID_PARAMETER', 'Invalid target URL', 400);
+            }
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                throw new OMSSError('INVALID_PARAMETER', 'Unsupported proxy URL protocol', 403);
+            }
+            const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+            if (
+                !host ||
+                host === 'localhost' ||
+                host === '0.0.0.0' ||
+                host === '::1' ||
+                host.endsWith('.local') ||
+                host.endsWith('.internal') ||
+                host === 'metadata.google.internal'
+            ) {
+                throw new OMSSError('INVALID_PARAMETER', 'Disallowed private or internal proxy host', 403);
+            }
+            const ipVersion = net.isIP(host);
+            if (ipVersion === 4) {
+                const [a, b] = host.split('.').map(Number);
+                if (
+                    a === 10 ||
+                    a === 127 ||
+                    a === 0 ||
+                    (a === 169 && b === 254) ||
+                    (a === 172 && b >= 16 && b <= 31) ||
+                    (a === 192 && b === 168) ||
+                    (a === 100 && b >= 64 && b <= 127)
+                ) {
+                    throw new OMSSError('INVALID_PARAMETER', 'Disallowed private IP target', 403);
+                }
+            } else if (ipVersion === 6) {
+                if (host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) {
+                    throw new OMSSError('INVALID_PARAMETER', 'Disallowed private IPv6 target', 403);
+                }
+            }
+        };
+
+        const detectAndUnwrapMediaBuffer = (buf: Buffer): { data: Buffer; detectedMime: string | null; isDummyPng: boolean } => {
+            if (buf.length === 0) return { data: buf, detectedMime: null, isDummyPng: false };
+
+            // 1. Scan 0..512 for MPEG-TS sync stride (0x47 at i, i+188, i+376) — handles cursed.st@64, tik.1x2.space@70/120
+            const maxTsScan = Math.min(buf.length - 377, 512);
+            for (let i = 0; i <= maxTsScan; i++) {
+                if (buf[i] === 0x47 && buf[i + 188] === 0x47 && buf[i + 376] === 0x47) {
+                    return { data: i > 0 ? buf.subarray(i) : buf, detectedMime: 'video/mp2t', isDummyPng: false };
+                }
+            }
+            // Fallback for short final TS segments (< 377B)
+            const maxShortTsScan = Math.min(buf.length - 189, 512);
+            for (let i = 0; i <= maxShortTsScan; i++) {
+                if (buf[i] === 0x47 && buf[i + 188] === 0x47) {
+                    return { data: i > 0 ? buf.subarray(i) : buf, detectedMime: 'video/mp2t', isDummyPng: false };
+                }
+            }
+            for (const off of [64, 70, 120]) {
+                if (buf.length > off + 1 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[off] === 0x47) {
+                    return { data: buf.subarray(off), detectedMime: 'video/mp2t', isDummyPng: false };
+                }
+            }
+            if (buf[0] === 0x47 && buf.length >= 16) {
+                return { data: buf, detectedMime: 'video/mp2t', isDummyPng: false };
+            }
+
+            // 2. Scan 0..512 for fMP4 box header (ftyp / styp / moof / sidx / moov)
+            const maxMp4Scan = Math.min(buf.length - 8, 512);
+            for (let i = 0; i <= maxMp4Scan; i++) {
+                const tag = buf.toString('ascii', i + 4, i + 8);
+                if (tag === 'ftyp' || tag === 'styp' || tag === 'moof' || tag === 'sidx' || tag === 'moov') {
+                    const boxSize = buf.readUInt32BE(i);
+                    if (boxSize >= 8 && boxSize <= 64 * 1024 * 1024) {
+                        return { data: i > 0 ? buf.subarray(i) : buf, detectedMime: 'video/mp4', isDummyPng: false };
+                    }
+                }
+            }
+
+            // 3. Scan 0..64 for Matroska / WebM EBML magic (1a 45 df a3)
+            const maxMkvScan = Math.min(buf.length - 4, 64);
+            for (let i = 0; i <= maxMkvScan; i++) {
+                if (buf[i] === 0x1a && buf[i + 1] === 0x45 && buf[i + 2] === 0xdf && buf[i + 3] === 0xa3) {
+                    return { data: i > 0 ? buf.subarray(i) : buf, detectedMime: 'video/x-matroska', isDummyPng: false };
+                }
+            }
+
+            // 4. Reject small dummy PNG placeholders (e.g., 70-byte 1x1 PNG from dead shards)
+            const isDummyPng =
+                buf.length <= 512 &&
+                buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+
+            return { data: buf, detectedMime: null, isDummyPng };
+        };
+
+        const isDisguisedNonMediaMime = (mime: string): boolean =>
+            /^(image\/|application\/pdf|text\/css|application\/octet-stream)/i.test(mime);
+
+        proxyService.handleBufferedRequest = async function (proxyData: any) {
+            validateProxyTargetUrl(proxyData.url);
+            const rangeHeader = proxyData.headers?.range ?? proxyData.headers?.Range;
+            const baseReqHeaders: Record<string, string> = {
+                ...(proxyData.headers ?? {}),
+                'User-Agent':
+                    proxyData.headers?.['User-Agent'] ??
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36'
+            };
+            let response: Response = await this.fetchWithTimeout(proxyData.url, {
+                method: 'GET',
+                headers: rangeHeader ? { ...baseReqHeaders, Range: rangeHeader } : baseReqHeaders
+            });
+
+            // Some HLS CDNs (e.g. zestcdn.click) reject Range probes on segments with 416; retry plain GET
+            let droppedRangeFor416 = false;
+            if (response.status === 416 && rangeHeader) {
+                droppedRangeFor416 = true;
+                const noRangeHeaders = { ...baseReqHeaders };
+                delete noRangeHeaders.range;
+                delete noRangeHeaders.Range;
+                response = await this.fetchWithTimeout(proxyData.url, {
+                    method: 'GET',
+                    headers: noRangeHeaders
+                });
+            }
+
+            if (response.status >= 400) {
+                throw new OMSSError('INTERNAL_ERROR', `Upstream returned ${response.status}`, response.status, { url: proxyData.url });
+            }
+
+            const upstreamType = (response.headers.get('content-type') ?? '').split(';')[0].trim();
+            let responseData: Buffer = Buffer.from(await response.arrayBuffer());
+            const headText = responseData.subarray(0, 128).toString('utf8');
+
+            const isSubtitleUrl = /\.(vtt|srt|ass|ssa|ttml)(\?.*)?$/i.test(proxyData.url);
+            const isPlaylist =
+                !isSubtitleUrl &&
+                ((upstreamType && /application\/(vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)/i.test(upstreamType)) ||
+                    headText.trimStart().startsWith('#EXT') ||
+                    headText.includes('<MPD'));
+
+            let outContentType = upstreamType || this.getMimeType(proxyData.url);
+
+            if (isPlaylist) {
+                const manifestContent = responseData.toString('utf-8');
+                if (
+                    manifestContent.includes('WRONG HASH') ||
+                    manifestContent.includes('Link expired') ||
+                    manifestContent.includes('Invalid link')
+                ) {
+                    throw new OMSSError('INTERNAL_ERROR', 'Upstream link expired or invalid token', 404, { url: proxyData.url });
+                }
+                const rewrittenContent = this.rewriteManifest(manifestContent, proxyData.url, proxyData.headers);
+                responseData = Buffer.from(rewrittenContent, 'utf-8');
+                outContentType = manifestContent.includes('<MPD')
+                    ? 'application/dash+xml'
+                    : 'application/vnd.apple.mpegurl';
+            } else {
+                const inspected = detectAndUnwrapMediaBuffer(responseData);
+                if (inspected.isDummyPng) {
+                    throw new OMSSError('INTERNAL_ERROR', 'Upstream returned dummy PNG placeholder', 404, { url: proxyData.url });
+                }
+                responseData = inspected.data;
+                if (inspected.detectedMime) {
+                    outContentType = inspected.detectedMime;
+                } else if (isSubtitleUrl || headText.startsWith('WEBVTT')) {
+                    outContentType = proxyData.url.match(/\.vtt/i) || headText.startsWith('WEBVTT') ? 'text/vtt' : 'text/plain';
+                } else if (isDisguisedNonMediaMime(outContentType)) {
+                    const byExt = this.getMimeType(proxyData.url);
+                    outContentType = byExt !== 'application/octet-stream' ? byExt : 'video/mp2t';
+                }
+            }
+
+            let outStatus = response.status;
+            const headersOut: Record<string, string> = {
+                'Content-Disposition': 'inline',
+                'Accept-Ranges': 'bytes',
+                'Cache-Control': response.headers.get('cache-control') ?? 'public, max-age=7200',
+                'Content-Length': String(responseData.length)
+            };
+            const contentRange = response.headers.get('content-range');
+            if (droppedRangeFor416 && rangeHeader && !isPlaylist && responseData.length > 0) {
+                const m = String(rangeHeader).match(/bytes=(\d+)-(\d*)/i);
+                if (m) {
+                    const totalLen = responseData.length;
+                    const start = Math.min(Number(m[1]), totalLen - 1);
+                    const end = m[2] ? Math.min(Number(m[2]), totalLen - 1) : totalLen - 1;
+                    if (start <= end) {
+                        responseData = responseData.subarray(start, end + 1);
+                        outStatus = 206;
+                        headersOut['Content-Range'] = `bytes ${start}-${end}/${totalLen}`;
+                        headersOut['Content-Length'] = String(responseData.length);
+                    }
+                }
+            } else if (contentRange && responseData.length > 0 && !isPlaylist) {
+                headersOut['Content-Range'] = contentRange;
+            }
+
+            return {
+                data: responseData,
+                contentType: outContentType,
+                statusCode: outStatus,
+                headers: headersOut
+            };
+        };
+
+        proxyService.handleStreamingRequest = async function (proxyData: any) {
+            validateProxyTargetUrl(proxyData.url);
+            const rangeHeader = proxyData.headers?.range ?? proxyData.headers?.Range;
+            const response: Response = await this.fetchWithTimeout(proxyData.url, {
+                method: 'GET',
+                headers: {
+                    ...(proxyData.headers ?? {}),
+                    ...(rangeHeader ? { Range: rangeHeader } : {})
+                }
+            });
+
+            if (response.status >= 400) {
+                throw new OMSSError('INTERNAL_ERROR', `Upstream returned ${response.status}`, response.status, { url: proxyData.url });
+            }
+            if (!response.body) {
+                throw new OMSSError('INTERNAL_ERROR', 'Upstream returned empty body for streaming request', 502, { url: proxyData.url });
+            }
+
+            const nodeStream = Readable.fromWeb(response.body as any);
+            let contentType = (response.headers.get('content-type') ?? '').split(';')[0].trim() || this.getMimeType(proxyData.url);
+            if (isDisguisedNonMediaMime(contentType)) {
+                const byExt = this.getMimeType(proxyData.url);
+                contentType = byExt !== 'application/octet-stream' ? byExt : 'video/mp4';
+            }
+
+            const headersOut: Record<string, string> = {
+                'Content-Disposition': 'inline; filename="stream"',
+                'Cache-Control': response.headers.get('cache-control') ?? 'public, max-age=7200',
+                'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length, Content-Range, Last-Modified, ETag'
+            };
+            const acceptRanges = response.headers.get('accept-ranges') ?? response.headers.get('accept-range');
+            if (acceptRanges) headersOut['Accept-Ranges'] = acceptRanges || 'bytes';
+            const contentLength = response.headers.get('content-length');
+            if (contentLength) headersOut['Content-Length'] = contentLength;
+            const contentRange = response.headers.get('content-range');
+            if (contentRange) headersOut['Content-Range'] = contentRange;
+            const lastModified = response.headers.get('last-modified');
+            if (lastModified) headersOut['Last-Modified'] = lastModified;
+            const etag = response.headers.get('etag');
+            if (etag) headersOut['ETag'] = etag;
+
+            return {
+                stream: nodeStream,
+                contentType,
+                statusCode: response.status,
+                headers: headersOut
+            };
+        };
+    }
+
     app.get('/v1/proxy/video.mp4', async (request: any, reply: any) => {
-        // Redirect to the actual proxy route, keeping the query string intact
+        if ((server as any).proxyController?.proxy) {
+            return (server as any).proxyController.proxy(request, reply);
+        }
         const query = new URLSearchParams(request.query as any).toString();
         return reply.redirect(`/v1/proxy?${query}`);
     });

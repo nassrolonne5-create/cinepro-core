@@ -9,7 +9,9 @@ import { vidrock } from 'kaizoku-core';
 import {
     getMediaSeasonEpisode,
     isCleanEnglishStream,
+    verifyPlayableStream,
     resolveVidnestV2,
+    resolvePurstreamNative,
     mergeProviderSources
 } from '../../utils/vidnestV2.js';
 
@@ -40,16 +42,19 @@ export class VidrockProvider extends BaseProvider {
             try {
                 const data: any = await Promise.race([
                     vidrock.fetchSources(media.tmdbId, media.type, season, episode),
-                    timeout(3500)
+                    timeout(3200)
                 ]);
                 const headers = data?.headers || {};
 
-                for (const src of (data?.sources || [])) {
-                    if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) continue;
+                const checks = (data?.sources || []).map(async (src: any) => {
+                    if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) return null;
+                    const srcHeaders = src.headers || headers;
+                    const ok = await verifyPlayableStream(src.url, srcHeaders, 2200);
+                    if (!ok) return null;
                     const srvName = src.server || 'Orion';
                     const srvId = `${this.id}-${srvName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-                    const url = Object.keys(headers).length > 0 ? this.createProxyUrl(src.url, headers) : src.url;
-                    sources.push({
+                    const url = Object.keys(srcHeaders).length > 0 ? this.createProxyUrl(src.url, srcHeaders) : src.url;
+                    return {
                         url,
                         quality: src.quality || '1080p',
                         type: src.isM3U8 || src.url.includes('.m3u8') ? 'hls' : 'mp4',
@@ -59,8 +64,11 @@ export class VidrockProvider extends BaseProvider {
                             name: `${this.name} (${srvName})`,
                             id: srvId
                         }
-                    } as Source);
-                }
+                    } as Source;
+                });
+
+                const settled = await Promise.all(checks);
+                for (const s of settled) if (s) sources.push(s);
             } catch {}
             return sources;
         })();
@@ -78,8 +86,16 @@ export class VidrockProvider extends BaseProvider {
             2800
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
-        const [nativeSources, v2] = await Promise.all([nativeTask, v2Task]);
-        const merged = mergeProviderSources(nativeSources, v2.sources);
+        const purTask = resolvePurstreamNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            3000
+        ).catch(() => [] as Source[]);
+
+        const [nativeSources, v2, purSources] = await Promise.all([nativeTask, v2Task, purTask]);
+        const merged = mergeProviderSources(nativeSources, v2.sources, purSources);
 
         return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
     }

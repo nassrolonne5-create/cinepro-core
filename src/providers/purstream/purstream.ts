@@ -1,8 +1,12 @@
-import { getSourceType } from '../../utils/streamType.js';
 import { BaseProvider } from '@omss/framework';
 import type { ProviderCapabilities, ProviderMediaObject, ProviderResult, Source } from '@omss/framework';
-import { purstream } from 'kaizoku-core';
-import { getMediaSeasonEpisode, resolveVidnestV2, mergeProviderSources } from '../../utils/vidnestV2.js';
+import {
+    getMediaSeasonEpisode,
+    resolvePurstreamNative,
+    resolveMeowTvNative,
+    resolveVidnestV2,
+    mergeProviderSources
+} from '../../utils/vidnestV2.js';
 
 export class PurstreamProvider extends BaseProvider {
     readonly id = 'purstream';
@@ -16,51 +20,32 @@ export class PurstreamProvider extends BaseProvider {
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> { return this.fetchSources(media); }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const { season, episode } = getMediaSeasonEpisode(media);
+        getMediaSeasonEpisode(media);
 
-        const nativeTask = (async () => {
-            const sources: Source[] = [];
-            try {
-                const data = await Promise.race([
-                    purstream.fetchSources(media.tmdbId, media.type, season, episode),
-                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3500))
-                ]);
-                for (const src of (data?.sources || [])) {
-                    if (!src?.url) continue;
-                    const srvName = src.server || 'PurStream HD';
-                    sources.push({
-                        url: src.url,
-                        quality: src.quality || '1080p',
-                        type: getSourceType(src.url, src.isM3U8),
-                        server: srvName,
-                        audioTracks: [{ language: 'en', label: 'English' }],
-                        provider: {
-                            name: `${this.name} (${srvName})`,
-                            id: `${this.id}-${srvName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                        }
-                    });
-                }
-            } catch {}
-            return sources;
-        })();
+        const [nativeSources, v2, meow] = await Promise.all([
+            resolvePurstreamNative(media, this.id, this.name, (u, h) => this.createProxyUrl(u, h), 3600).catch(() => [] as Source[]),
+            resolveVidnestV2(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                [
+                    { name: 'PurStream Lamda', path: 'ophim' },
+                    { name: 'PurStream Prime', path: 'rpmvid' },
+                    { name: 'PurStream MKV', path: 'vidzee' }
+                ],
+                2800
+            ).catch(() => ({ sources: [] as Source[], subtitles: [] })),
+            resolveMeowTvNative(media, this.id, this.name, (u, h) => this.createProxyUrl(u, h), 3800).catch(() => ({ sources: [] as Source[], subtitles: [] }))
+        ]);
 
-        const v2Task = resolveVidnestV2(
-            media,
-            this.id,
-            this.name,
-            (u, h) => this.createProxyUrl(u, h),
-            [
-                { name: 'PurStream Lamda', path: 'ophim' },
-                { name: 'PurStream Prime', path: 'rpmvid' },
-                { name: 'PurStream MKV', path: 'vidzee' }
-            ],
-            2800
-        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
+        const merged = mergeProviderSources(nativeSources, meow.sources, v2.sources);
 
-        const [nativeSources, v2] = await Promise.all([nativeTask, v2Task]);
-        const merged = mergeProviderSources(nativeSources, v2.sources);
-
-        return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
+        return {
+            sources: merged,
+            subtitles: meow.subtitles.length > 0 ? meow.subtitles : v2.subtitles,
+            diagnostics: []
+        };
     }
     async healthCheck(): Promise<boolean> { return true; }
 }

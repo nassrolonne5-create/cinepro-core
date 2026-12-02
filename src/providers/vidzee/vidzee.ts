@@ -10,6 +10,7 @@ import { unwrapAndBuildProxyUrl } from '../rivestream/rivestream.js';
 import {
     getMediaSeasonEpisode,
     isCleanEnglishStream,
+    verifyPlayableStream,
     resolveCinemaArmyNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
@@ -53,17 +54,21 @@ export class VidzeeProvider extends BaseProvider {
                         timeout(2800)
                     ]);
                     const headers = data?.headers || {};
-                    for (const src of (data?.sources || [])) {
+                    const checks = (data?.sources || []).map(async (src: any) => {
                         if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) {
-                            continue;
+                            return null;
                         }
+                        const srcHeaders = src.headers || headers;
+                        const ok = await verifyPlayableStream(src.url, srcHeaders, 2200);
+                        if (!ok) return null;
+
                         const url = unwrapAndBuildProxyUrl(
                             src.url,
-                            src.headers || headers,
+                            srcHeaders,
                             (u, h) => this.createProxyUrl(u, h)
                         );
                         const sName = src.server || 'TCloud';
-                        sources.push({
+                        return {
                             url,
                             quality: src.quality || '1080p',
                             type: src.isM3U8 || src.url.includes('.m3u8') ? 'hls' : 'mp4',
@@ -73,8 +78,10 @@ export class VidzeeProvider extends BaseProvider {
                                 name: `${this.name} (${sName})`,
                                 id: `${this.id}-${sName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
                             }
-                        });
-                    }
+                        } as Source;
+                    });
+                    const settled = await Promise.all(checks);
+                    for (const s of settled) if (s) sources.push(s);
                 } catch {}
                 return sources;
             })(),
