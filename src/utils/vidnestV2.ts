@@ -328,6 +328,7 @@ export function isCleanEnglishStream(url: string, server: string = '', quality: 
         u.includes('vercetti.org') ||
         u.includes('wetki450sit.com') ||
         u.includes('workerscloud32.workers.dev') ||
+        u.includes('paretocdn.site') ||
         u.includes('willowgrovelearning.store') ||
         u.includes('maplebrookdesignstudio.shop') ||
         u.includes('hlnom.com') ||
@@ -503,21 +504,24 @@ export async function resolveVidnestV2(
             if (typeof data.url === 'string' && isCleanEnglishStream(data.url, b.name, data.quality)) {
                 if (!seenUrls.has(data.url)) {
                     seenUrls.add(data.url);
-                    const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(data.url);
-                    const finalUrl = (!data.url.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || (data.headers && Object.keys(data.headers).length > 0)))
-                        ? createProxyFn(data.url, data.headers || {})
-                        : data.url;
-                    sources.push({
-                        url: finalUrl,
-                        quality: data.quality && data.quality !== 'auto' ? data.quality : '1080p',
-                        type: getSourceType(data.url, data.type === 'hls' || data.url.includes('.m3u8') || data.url.includes('/hls/')),
-                        server: b.name,
-                        audioTracks: [{ language: 'en', label: 'English' }],
-                        provider: {
-                            name: `${providerName} (${b.name})`,
-                            id: `${providerId}-${b.path}`
-                        }
-                    });
+                    const ok = await verifyPlayableStream(data.url, data.headers || {}, 2400);
+                    if (ok) {
+                        const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(data.url);
+                        const finalUrl = (!data.url.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || (data.headers && Object.keys(data.headers).length > 0)))
+                            ? createProxyFn(data.url, data.headers || {})
+                            : data.url;
+                        sources.push({
+                            url: finalUrl,
+                            quality: data.quality && data.quality !== 'auto' ? data.quality : '1080p',
+                            type: getSourceType(data.url, data.type === 'hls' || data.url.includes('.m3u8') || data.url.includes('/hls/')),
+                            server: b.name,
+                            audioTracks: [{ language: 'en', label: 'English' }],
+                            provider: {
+                                name: `${providerName} (${b.name})`,
+                                id: `${providerId}-${b.path}`
+                            }
+                        });
+                    }
                 }
 
                 if (data.url.includes('/hls/')) {
@@ -527,9 +531,10 @@ export async function resolveVidnestV2(
                             const decodedInner = JSON.parse(Buffer.from(b64Part, 'base64url').toString('utf8'));
                             const innerHeaders = decodedInner?.h || { Referer: 'https://www.movy.sx/' };
                             if (Array.isArray(decodedInner?.v)) {
-                                for (const v of decodedInner.v) {
+                                await Promise.allSettled(decodedInner.v.map(async (v: any) => {
                                     if (v?.u && isCleanEnglishStream(v.u, b.name, v.q) && !seenUrls.has(v.u)) {
                                         seenUrls.add(v.u);
+                                        if (!(await verifyPlayableStream(v.u, innerHeaders, 2400))) return;
                                         const qLabel = v.q === '2160p' ? '4K' : (v.q || '1080p');
                                         const sLabel = `${b.name} ${qLabel}`;
                                         const proxied = createProxyFn(v.u, innerHeaders);
@@ -545,7 +550,7 @@ export async function resolveVidnestV2(
                                             }
                                         });
                                     }
-                                }
+                                }));
                             }
                         }
                     } catch {}
@@ -556,21 +561,20 @@ export async function resolveVidnestV2(
                 ? data.streams
                 : (Array.isArray(data.sources) ? data.sources : []);
 
-            let idx = 0;
-            for (const s of streamArr) {
+            await Promise.allSettled(streamArr.map(async (s: any, rawIdx: number) => {
                 const rawUrl = s?.url || s?.file || s?.link;
                 const q = s?.quality || s?.language || '1080p';
-                if (!rawUrl || !isCleanEnglishStream(rawUrl, b.name, q)) continue;
-                if (seenUrls.has(rawUrl)) continue;
+                if (!rawUrl || !isCleanEnglishStream(rawUrl, b.name, q)) return;
+                if (seenUrls.has(rawUrl)) return;
                 seenUrls.add(rawUrl);
-                idx++;
 
                 const sHeaders = s.headers || data.headers || {};
+                if (!(await verifyPlayableStream(rawUrl, sHeaders, 2400))) return;
                 const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(rawUrl);
                 const finalUrl = (!rawUrl.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || Object.keys(sHeaders).length > 0))
                     ? createProxyFn(rawUrl, sHeaders)
                     : rawUrl;
-                const sLabel = idx === 1 ? b.name : `${b.name} ${idx}`;
+                const sLabel = rawIdx === 0 ? b.name : `${b.name} ${rawIdx + 1}`;
                 sources.push({
                     url: finalUrl,
                     quality: q === 'auto' ? '1080p' : q,
@@ -579,10 +583,10 @@ export async function resolveVidnestV2(
                     audioTracks: [{ language: 'en', label: 'English' }],
                     provider: {
                         name: `${providerName} (${sLabel})`,
-                        id: `${providerId}-${b.path}-${idx}`
+                        id: `${providerId}-${b.path}-${rawIdx + 1}`
                     }
                 });
-            }
+            }));
         } catch {}
     }));
 

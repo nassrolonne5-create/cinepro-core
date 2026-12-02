@@ -177,6 +177,7 @@ async function main() {
                             url.includes('vercetti.org') ||
                             url.includes('wetki450sit.com') ||
                             url.includes('workerscloud32.workers.dev') ||
+                            url.includes('paretocdn.site') ||
                             url.includes('willowgrovelearning.store') ||
                             url.includes('maplebrookdesignstudio.shop') ||
                             url.includes('moon.zenoak.top/s/') ||
@@ -410,7 +411,6 @@ async function main() {
                                 url.includes('streamflixserver.site') ||
                                 url.includes('dragonballzfans.xyz') ||
                                 url.includes('1x2.space') ||
-                                url.includes('paretocdn.site') ||
                                 url.includes('bandarked.cyou')
                             ) {
                                 score += 120;

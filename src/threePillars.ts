@@ -149,6 +149,7 @@ export function formatAndNamespaceSources(sources: any[], publicBaseUrl: string 
             url.includes('vercetti.org') ||
             url.includes('wetki450sit.com') ||
             url.includes('workerscloud32.workers.dev') ||
+            url.includes('paretocdn.site') ||
             url.includes('willowgrovelearning.store') ||
             url.includes('maplebrookdesignstudio.shop') ||
             url.includes('moon.zenoak.top/s/') ||
