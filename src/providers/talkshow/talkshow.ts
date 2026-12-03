@@ -8,10 +8,12 @@ import type {
 } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
+    isCleanEnglishStream,
+    verifyPlayableStream,
     resolveVidnestV2,
     resolveCinemaArmyNative,
     resolveRiveStreamClean,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 const TALK_SHOW_MAP: Record<string, { slug: string; title: string }> = {
@@ -43,21 +45,11 @@ export class TalkShowProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 6500)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
@@ -196,13 +188,15 @@ export class TalkShowProvider extends BaseProvider {
                                     const gsData = (await gsRes.json()) as any;
 
                                     if (Array.isArray(gsData?.sources)) {
+                                        const hdrs = {
+                                            'User-Agent': this.HEADERS['User-Agent'],
+                                            'Referer': `${embedOrigin}/`,
+                                            'Origin': embedOrigin
+                                        };
                                         for (const s of gsData.sources) {
-                                            if (s?.file && typeof s.file === 'string' && s.file.startsWith('http')) {
-                                                const proxiedUrl = this.createProxyUrl(s.file, {
-                                                    'User-Agent': this.HEADERS['User-Agent'],
-                                                    'Referer': `${embedOrigin}/`,
-                                                    'Origin': embedOrigin
-                                                });
+                                            if (s?.file && typeof s.file === 'string' && isCleanEnglishStream(s.file, 'LateNight HD')) {
+                                                if (!(await verifyPlayableStream(s.file, hdrs, 2200))) continue;
+                                                const proxiedUrl = this.createProxyUrl(s.file, hdrs);
                                                 sources.push({
                                                     url: proxiedUrl,
                                                     quality: '1080p',
@@ -231,7 +225,7 @@ export class TalkShowProvider extends BaseProvider {
         }
 
         // 2. Universal TV & Movie fallback via VidNest v2 + CinemaArmy + RiveStream
-        const [v2, caSources, riveSources] = await Promise.all([
+        return collectProviderTasks([
             resolveVidnestV2(
                 media,
                 this.id,
@@ -243,22 +237,16 @@ export class TalkShowProvider extends BaseProvider {
                     { name: 'Direct MKV', path: 'vidzee' }
                 ],
                 3000
-            ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
-            resolveCinemaArmyNative(media, this.id, this.name, 3600).catch(() => [] as Source[]),
+            ),
+            resolveCinemaArmyNative(media, this.id, this.name, 3600),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 2400
-            ).catch(() => [] as Source[])
-        ]);
-
-        return {
-            sources: mergeProviderSources(v2.sources, caSources, riveSources),
-            subtitles: v2.subtitles,
-            diagnostics: []
-        };
+            )
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

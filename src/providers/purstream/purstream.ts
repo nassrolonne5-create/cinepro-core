@@ -1,11 +1,11 @@
 import { BaseProvider } from '@omss/framework';
-import type { ProviderCapabilities, ProviderMediaObject, ProviderResult, Source } from '@omss/framework';
+import type { ProviderCapabilities, ProviderMediaObject, ProviderResult } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
     resolvePurstreamNative,
     resolveMeowTvNative,
     resolveVidnestV2,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class PurstreamProvider extends BaseProvider {
@@ -22,8 +22,9 @@ export class PurstreamProvider extends BaseProvider {
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [nativeSources, v2, meow] = await Promise.all([
-            resolvePurstreamNative(media, this.id, this.name, (u, h) => this.createProxyUrl(u, h), 3600).catch(() => [] as Source[]),
+        return collectProviderTasks([
+            resolvePurstreamNative(media, this.id, this.name, (u, h) => this.createProxyUrl(u, h), 3600),
+            resolveMeowTvNative(media, this.id, this.name, (u, h) => this.createProxyUrl(u, h), 3800),
             resolveVidnestV2(
                 media,
                 this.id,
@@ -35,17 +36,8 @@ export class PurstreamProvider extends BaseProvider {
                     { name: 'PurStream MKV', path: 'vidzee' }
                 ],
                 2800
-            ).catch(() => ({ sources: [] as Source[], subtitles: [] })),
-            resolveMeowTvNative(media, this.id, this.name, (u, h) => this.createProxyUrl(u, h), 3800).catch(() => ({ sources: [] as Source[], subtitles: [] }))
-        ]);
-
-        const merged = mergeProviderSources(nativeSources, meow.sources, v2.sources);
-
-        return {
-            sources: merged,
-            subtitles: meow.subtitles.length > 0 ? meow.subtitles : v2.subtitles,
-            diagnostics: []
-        };
+            )
+        ], 4800);
     }
     async healthCheck(): Promise<boolean> { return true; }
 }

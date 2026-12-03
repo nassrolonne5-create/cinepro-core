@@ -2,15 +2,13 @@ import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
-    ProviderResult,
-    Source,
-    Subtitle
+    ProviderResult
 } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
     resolveIcefyNative,
     resolveVidnestV2,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class IcefyProvider extends BaseProvider {
@@ -29,34 +27,24 @@ export class IcefyProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.getSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.getSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.getSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.getSources(media);
     }
 
     private async getSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [nativeRes, v2Res] = await Promise.all([
+        return collectProviderTasks([
             resolveIcefyNative(
                 media,
                 this.id.toLowerCase(),
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 4000
-            ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
+            ),
             resolveVidnestV2(
                 media,
                 this.id.toLowerCase(),
@@ -68,15 +56,8 @@ export class IcefyProvider extends BaseProvider {
                     { name: 'Icefy MKV', path: 'vidzee' }
                 ],
                 3000
-            ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] }))
-        ]);
-
-        const merged = mergeProviderSources(nativeRes.sources, v2Res.sources);
-        return {
-            sources: merged,
-            subtitles: nativeRes.subtitles.length > 0 ? nativeRes.subtitles : v2Res.subtitles,
-            diagnostics: []
-        };
+            )
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

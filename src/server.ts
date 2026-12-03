@@ -1,6 +1,8 @@
 import dns from 'node:dns';
+import net from 'node:net';
 process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 try { dns.setDefaultResultOrder('ipv4first'); } catch {}
+try { net.setDefaultAutoSelectFamily(false); } catch {}
 
 import { OMSSServer, OMSSError } from '@omss/framework';
 import 'dotenv/config';
@@ -22,7 +24,6 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
-import net from 'node:net';
 import { knownThirdPartyProxies } from './thirdPartyProxies.js';
 import { streamPatterns } from './streamPatterns.js';
 import { configure as configureKaizoku } from 'kaizoku-core';
@@ -114,9 +115,7 @@ async function main() {
 
     // Register providers
     const registry = server.getRegistry();
-    const providersDir = fs.existsSync(path.join(process.cwd(), 'dist/providers'))
-        ? path.join(process.cwd(), 'dist/providers')
-        : path.join(__dirname, './providers/');
+    const providersDir = path.join(__dirname, './providers/');
     await registry.discoverProviders(providersDir);
     console.log("REGISTERED PROVIDERS:", registry.getProviders().map(p => p.id));
     
@@ -580,39 +579,138 @@ async function main() {
         const isDisguisedNonMediaMime = (mime: string): boolean =>
             /^(image\/|application\/pdf|text\/css|application\/octet-stream)/i.test(mime);
 
+        const sanitizeUpstreamHeaders = (rawHeaders?: Record<string, any>): Record<string, string> => {
+            const clean: Record<string, string> = {};
+            if (rawHeaders && typeof rawHeaders === 'object') {
+                for (const [k, v] of Object.entries(rawHeaders)) {
+                    if (v === undefined || v === null) continue;
+                    const keyLow = k.toLowerCase();
+                    if (keyLow === 'host' || keyLow === 'content-length' || keyLow === 'connection' || keyLow === 'accept-encoding') {
+                        continue;
+                    }
+                    const val = String(v).trim();
+                    if (val) clean[k] = val;
+                }
+            }
+            if (!clean['User-Agent'] && !clean['user-agent']) {
+                clean['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
+            }
+            return clean;
+        };
+
+        const isTransientFetchError = (err: any): boolean => {
+            if (!err) return false;
+            const msg = String(err?.message || err).toLowerCase();
+            const code = String(err?.cause?.code || err?.code || '').toUpperCase();
+            return (
+                msg.includes('fetch failed') ||
+                msg.includes('terminated') ||
+                msg.includes('premature close') ||
+                msg.includes('socket') ||
+                msg.includes('econnreset') ||
+                msg.includes('etimedout') ||
+                msg.includes('eai_again') ||
+                code === 'ECONNRESET' ||
+                code === 'ETIMEDOUT' ||
+                code === 'EAI_AGAIN' ||
+                code === 'UND_ERR_CONNECT_TIMEOUT' ||
+                code === 'UND_ERR_SOCKET' ||
+                code === 'UND_ERR_HEADERS_TIMEOUT' ||
+                code === 'UND_ERR_BODY_TIMEOUT'
+            );
+        };
+
+        proxyService.fetchWithTimeout = async function (url: string, init: RequestInit = {}, timeoutMs: number = 20000): Promise<Response> {
+            validateProxyTargetUrl(url);
+            const cleanHeaders = sanitizeUpstreamHeaders((init as any)?.headers);
+            let lastErr: any;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                if (attempt > 0) {
+                    await new Promise((r) => setTimeout(r, 120 * attempt));
+                }
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), timeoutMs);
+                try {
+                    const response = await fetch(url, {
+                        ...init,
+                        headers: cleanHeaders,
+                        signal: controller.signal,
+                        redirect: 'follow'
+                    });
+                    validateProxyTargetUrl(response.url || url);
+                    return response;
+                } catch (err: any) {
+                    lastErr = err;
+                    if (err instanceof OMSSError) throw err;
+                    if (!isTransientFetchError(err) && err?.name !== 'AbortError') {
+                        break;
+                    }
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+            const reason = lastErr?.cause?.code || lastErr?.code || lastErr?.message || 'Upstream connection failed';
+            throw new OMSSError('INTERNAL_ERROR', `Upstream proxy connection failed (${reason})`, 502, { url });
+        };
+
         proxyService.handleBufferedRequest = async function (proxyData: any) {
             validateProxyTargetUrl(proxyData.url);
             const rangeHeader = proxyData.headers?.range ?? proxyData.headers?.Range;
-            const baseReqHeaders: Record<string, string> = {
-                ...(proxyData.headers ?? {}),
-                'User-Agent':
-                    proxyData.headers?.['User-Agent'] ??
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36'
-            };
-            let response: Response = await this.fetchWithTimeout(proxyData.url, {
-                method: 'GET',
-                headers: rangeHeader ? { ...baseReqHeaders, Range: rangeHeader } : baseReqHeaders
-            });
+            const baseReqHeaders = sanitizeUpstreamHeaders(proxyData.headers);
 
-            // Some HLS CDNs (e.g. zestcdn.click) reject Range probes on segments with 416; retry plain GET
+            let response!: Response;
+            let responseData!: Buffer;
             let droppedRangeFor416 = false;
-            if (response.status === 416 && rangeHeader) {
-                droppedRangeFor416 = true;
-                const noRangeHeaders = { ...baseReqHeaders };
-                delete noRangeHeaders.range;
-                delete noRangeHeaders.Range;
+            let lastReadErr: any;
+
+            for (let attempt = 0; attempt < 3; attempt++) {
+                if (attempt > 0) {
+                    await new Promise((r) => setTimeout(r, 120 * attempt));
+                }
+                droppedRangeFor416 = false;
                 response = await this.fetchWithTimeout(proxyData.url, {
                     method: 'GET',
-                    headers: noRangeHeaders
+                    headers: rangeHeader ? { ...baseReqHeaders, Range: rangeHeader } : baseReqHeaders
                 });
+
+                // Some HLS CDNs (e.g. zestcdn.click) reject Range probes on segments with 416; retry plain GET
+                if (response.status === 416 && rangeHeader) {
+                    droppedRangeFor416 = true;
+                    const noRangeHeaders = { ...baseReqHeaders };
+                    delete noRangeHeaders.range;
+                    delete noRangeHeaders.Range;
+                    response = await this.fetchWithTimeout(proxyData.url, {
+                        method: 'GET',
+                        headers: noRangeHeaders
+                    });
+                }
+
+                if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt < 2) {
+                    try { await response.body?.cancel(); } catch {}
+                    continue;
+                }
+
+                if (response.status >= 400) {
+                    throw new OMSSError('INTERNAL_ERROR', `Upstream returned ${response.status}`, response.status, { url: proxyData.url });
+                }
+
+                try {
+                    responseData = Buffer.from(await response.arrayBuffer());
+                    lastReadErr = null;
+                    break;
+                } catch (err: any) {
+                    lastReadErr = err;
+                    if (!isTransientFetchError(err)) {
+                        throw new OMSSError('INTERNAL_ERROR', `Upstream body read failed: ${err?.message || 'Error'}`, 502, { url: proxyData.url });
+                    }
+                }
             }
 
-            if (response.status >= 400) {
-                throw new OMSSError('INTERNAL_ERROR', `Upstream returned ${response.status}`, response.status, { url: proxyData.url });
+            if (lastReadErr) {
+                throw new OMSSError('INTERNAL_ERROR', `Upstream body read failed: ${lastReadErr?.message || 'Error'}`, 502, { url: proxyData.url });
             }
 
             const upstreamType = (response.headers.get('content-type') ?? '').split(';')[0].trim();
-            let responseData: Buffer = Buffer.from(await response.arrayBuffer());
             const headText = responseData.subarray(0, 128).toString('utf8');
 
             const isSubtitleUrl = /\.(vtt|srt|ass|ssa|ttml)(\?.*)?$/i.test(proxyData.url);
@@ -690,13 +788,33 @@ async function main() {
         proxyService.handleStreamingRequest = async function (proxyData: any) {
             validateProxyTargetUrl(proxyData.url);
             const rangeHeader = proxyData.headers?.range ?? proxyData.headers?.Range;
-            const response: Response = await this.fetchWithTimeout(proxyData.url, {
-                method: 'GET',
-                headers: {
-                    ...(proxyData.headers ?? {}),
-                    ...(rangeHeader ? { Range: rangeHeader } : {})
+            const cleanHeaders = sanitizeUpstreamHeaders(proxyData.headers);
+            let response!: Response;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                if (attempt > 0) {
+                    await new Promise((r) => setTimeout(r, 120 * attempt));
                 }
-            });
+                response = await this.fetchWithTimeout(proxyData.url, {
+                    method: 'GET',
+                    headers: rangeHeader ? { ...cleanHeaders, Range: rangeHeader } : cleanHeaders
+                });
+
+                if (response.status === 416 && rangeHeader) {
+                    const noRangeHeaders = { ...cleanHeaders };
+                    delete noRangeHeaders.range;
+                    delete noRangeHeaders.Range;
+                    response = await this.fetchWithTimeout(proxyData.url, {
+                        method: 'GET',
+                        headers: noRangeHeaders
+                    });
+                }
+
+                if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt < 2) {
+                    try { await response.body?.cancel(); } catch {}
+                    continue;
+                }
+                break;
+            }
 
             if (response.status >= 400) {
                 throw new OMSSError('INTERNAL_ERROR', `Upstream returned ${response.status}`, response.status, { url: proxyData.url });
@@ -1280,7 +1398,7 @@ async function main() {
     await server.start();
     
     const publicUrl = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3000';
-    startBackgroundStreamHealthMonitor(publicUrl);
+    setTimeout(() => startBackgroundStreamHealthMonitor(publicUrl), 15000);
     
     // Anti-Sleep Heartbeat for Render's free tier
     // Sends a ping to itself every 14 minutes to prevent the container from sleeping

@@ -9,7 +9,7 @@ import {
     resolveVidnestV2,
     resolveCinemaArmyNative,
     resolvePurstreamNative,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class ConsumetHiAnimeProvider extends BaseProvider {
@@ -27,27 +27,17 @@ export class ConsumetHiAnimeProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.extractSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.extractSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.extractSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.extractSources(media);
     }
 
     private async extractSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [v2, caSources, purSources] = await Promise.all([
+        return collectProviderTasks([
             resolveVidnestV2(
                 media,
                 this.id,
@@ -59,22 +49,16 @@ export class ConsumetHiAnimeProvider extends BaseProvider {
                     { name: 'Direct MKV', path: 'vidzee' }
                 ],
                 3000
-            ).catch(() => ({ sources: [], subtitles: [] })),
-            resolveCinemaArmyNative(media, this.id, this.name, 3600).catch(() => []),
+            ),
+            resolveCinemaArmyNative(media, this.id, this.name, 3600),
             resolvePurstreamNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 3400
-            ).catch(() => [])
-        ]);
-
-        return {
-            sources: mergeProviderSources(v2.sources, caSources, purSources),
-            subtitles: v2.subtitles,
-            diagnostics: []
-        };
+            )
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

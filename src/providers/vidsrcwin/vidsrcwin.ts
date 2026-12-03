@@ -2,16 +2,14 @@ import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
-    ProviderResult,
-    Source
+    ProviderResult
 } from '@omss/framework';
-import { purstream } from 'kaizoku-core';
-import { getSourceType } from '../../utils/streamType.js';
 import {
     getMediaSeasonEpisode,
     resolveVidnestV2,
+    resolvePurstreamNative,
     resolveCinemaArmyNative,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class VidSrcWinProvider extends BaseProvider {
@@ -29,28 +27,24 @@ export class VidSrcWinProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const { season, episode } = getMediaSeasonEpisode(media);
-        const purSources: Source[] = [];
+        getMediaSeasonEpisode(media);
 
-        const [v2Settled, purSettled, caSettled] = await Promise.allSettled([
+        return collectProviderTasks([
+            resolvePurstreamNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3600
+            ),
             resolveVidnestV2(
                 media,
                 this.id,
@@ -63,39 +57,8 @@ export class VidSrcWinProvider extends BaseProvider {
                 ],
                 3000
             ),
-            Promise.race([
-                purstream.fetchSources(media.tmdbId, media.type, season, episode),
-                new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))
-            ]),
             resolveCinemaArmyNative(media, this.id, this.name, 3600)
-        ]);
-
-        if (purSettled.status === 'fulfilled' && Array.isArray((purSettled.value as any)?.sources)) {
-            for (const src of (purSettled.value as any).sources) {
-                if (!src?.url) continue;
-                purSources.push({
-                    url: src.url,
-                    quality: src.quality || '1080p',
-                    type: getSourceType(src.url, src.isM3U8),
-                    server: 'Direct Master',
-                    audioTracks: [{ language: 'en', label: 'English' }],
-                    provider: {
-                        name: `${this.name} (Direct Master)`,
-                        id: `${this.id}-master`
-                    }
-                });
-            }
-        }
-
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-        const caSources = caSettled.status === 'fulfilled' ? caSettled.value : [];
-
-        return {
-            sources: mergeProviderSources(purSources, v2Sources, caSources),
-            subtitles: v2Subs,
-            diagnostics: []
-        };
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

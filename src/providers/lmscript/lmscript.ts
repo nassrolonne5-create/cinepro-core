@@ -2,9 +2,7 @@ import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
-    ProviderResult,
-    Source,
-    Subtitle
+    ProviderResult
 } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
@@ -12,7 +10,7 @@ import {
     resolvePurstreamNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class LmscriptProvider extends BaseProvider {
@@ -29,41 +27,31 @@ export class LmscriptProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [nativeSources, purSources, v2, riveSources] = await Promise.all([
+        return collectProviderTasks([
             resolveLmscriptNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 3600
-            ).catch(() => [] as Source[]),
+            ),
             resolvePurstreamNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 3400
-            ).catch(() => [] as Source[]),
+            ),
             resolveVidnestV2(
                 media,
                 this.id,
@@ -75,18 +63,15 @@ export class LmscriptProvider extends BaseProvider {
                     { name: 'Script MKV', path: 'vidzee' }
                 ],
                 2800
-            ).catch(() => ({ sources: [] as Source[], subtitles: [] as Subtitle[] })),
+            ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 2400
-            ).catch(() => [] as Source[])
-        ]);
-
-        const merged = mergeProviderSources(nativeSources, purSources, v2.sources, riveSources);
-        return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
+            )
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

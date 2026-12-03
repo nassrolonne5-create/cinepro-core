@@ -70,48 +70,30 @@ export class AnimeHubProvider extends BaseProvider {
             ? (season > 1 ? `${title} Season ${season}` : title)
             : '';
 
-        // Run TMDB genre/origin check and AniList GraphQL lookup in parallel
-        const [tmdbSettled, gqlSettled] = await Promise.allSettled([
-            fetch(
+        // Check TMDB genre/origin first so live-action titles don't waste sockets hitting AniList
+        try {
+            const tRes = await fetch(
                 `https://api.themoviedb.org/3/${media.type === 'movie' ? 'movie' : 'tv'}/${media.tmdbId}?api_key=${tmdbApiKey}`,
-                { signal: AbortSignal.timeout(2200) }
-            ).then(r => (r.ok ? r.json() : null)),
-            initialSearch
-                ? fetch('https://graphql.anilist.co', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                      body: JSON.stringify({
-                          query: `query ($search: String, $type: MediaType) {
-                              Media(search: $search, type: $type, format_in: [TV, TV_SHORT, MOVIE, ONA, OVA]) {
-                                  id
-                                  idMal
-                                  title { romaji english }
-                              }
-                          }`,
-                          variables: { search: initialSearch, type: 'ANIME' }
-                      }),
-                      signal: AbortSignal.timeout(2200)
-                  }).then(r => (r.ok ? r.json() : null))
-                : Promise.resolve(null)
-        ]);
-
-        const tmdbData = tmdbSettled.status === 'fulfilled' ? (tmdbSettled.value as any) : null;
-        if (tmdbData) {
-            tmdbChecked = true;
-            title = tmdbData.name || tmdbData.title || title;
-            const origLang = tmdbData.original_language || '';
-            const genres: Array<{ id: number; name: string }> = Array.isArray(tmdbData.genres) ? tmdbData.genres : [];
-            const hasAnimationGenre = genres.some(g => g.id === 16 || (g.name || '').toLowerCase().includes('anim'));
-            const originCountries: string[] = Array.isArray(tmdbData.origin_country) ? tmdbData.origin_country : [];
-            if (hasAnimationGenre && (origLang === 'ja' || origLang === 'zh' || origLang === 'ko' || originCountries.includes('JP'))) {
-                isAnime = true;
+                { signal: AbortSignal.timeout(2000) }
+            );
+            if (tRes.ok) {
+                const tmdbData = (await tRes.json()) as any;
+                tmdbChecked = true;
+                title = tmdbData.name || tmdbData.title || title;
+                const origLang = tmdbData.original_language || '';
+                const genres: Array<{ id: number; name: string }> = Array.isArray(tmdbData.genres) ? tmdbData.genres : [];
+                const hasAnimationGenre = genres.some(g => g.id === 16 || (g.name || '').toLowerCase().includes('anim'));
+                const originCountries: string[] = Array.isArray(tmdbData.origin_country) ? tmdbData.origin_country : [];
+                if (hasAnimationGenre && (origLang === 'ja' || origLang === 'zh' || origLang === 'ko' || originCountries.includes('JP'))) {
+                    isAnime = true;
+                }
             }
-        }
+        } catch {}
 
-        let gqlData = gqlSettled.status === 'fulfilled' ? (gqlSettled.value as any) : null;
-        if (!gqlData && isAnime && title) {
+        let gqlData: any = null;
+        if (isAnime && (title || initialSearch)) {
             try {
-                const searchQuery = season > 1 ? `${title} Season ${season}` : title;
+                const searchQuery = season > 1 ? `${title} Season ${season}` : (title || initialSearch);
                 const gqlRes = await fetch('https://graphql.anilist.co', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -125,7 +107,7 @@ export class AnimeHubProvider extends BaseProvider {
                         }`,
                         variables: { search: searchQuery, type: 'ANIME' }
                     }),
-                    signal: AbortSignal.timeout(1800)
+                    signal: AbortSignal.timeout(2000)
                 });
                 if (gqlRes.ok) {
                     gqlData = await gqlRes.json();

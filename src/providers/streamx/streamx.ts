@@ -9,9 +9,11 @@ import type {
 import * as cheerio from 'cheerio';
 import {
     getMediaSeasonEpisode,
+    isCleanEnglishStream,
+    verifyPlayableStream,
     resolveIcefyNative,
     resolveVidnestV2,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 let streamxDownUntil = 0;
@@ -74,12 +76,7 @@ export class StreamXProvider extends BaseProvider {
             3000
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
-        const [nativeRes, icefyRes, v2] = await Promise.all([nativeTask, icefyTask, v2Task]);
-        return {
-            sources: mergeProviderSources(nativeRes.sources, icefyRes.sources, v2.sources),
-            subtitles: icefyRes.subtitles.length > 0 ? icefyRes.subtitles : v2.subtitles,
-            diagnostics: []
-        };
+        return collectProviderTasks([nativeTask, icefyTask, v2Task], 4800);
     }
 
     async healthCheck(): Promise<boolean> {
@@ -228,7 +225,7 @@ export class StreamXProvider extends BaseProvider {
 
                 if (res.ok) {
                     const html = await res.text();
-                    const result = this.extractSourcesFromHtml(html);
+                    const result = await this.extractSourcesFromHtml(html);
                     if (result.sources.length > 0) {
                         return result;
                     }
@@ -297,7 +294,7 @@ export class StreamXProvider extends BaseProvider {
         return this.extractSourcesFromHtml(playHtml);
     }
 
-    private extractSourcesFromHtml(html: string): ProviderResult {
+    private async extractSourcesFromHtml(html: string): Promise<ProviderResult> {
         const sources: Source[] = [];
         const $ = cheerio.load(html);
 
@@ -348,28 +345,35 @@ export class StreamXProvider extends BaseProvider {
             return { sources: [], subtitles: [], diagnostics: [] };
         }
 
-        // 3. Normalize & Proxy Streams
-        for (const item of streamItems) {
+        const verifiedItems = (await Promise.all(streamItems.map(async (item) => {
             let fullSrc = item.url.trim();
             if (!fullSrc || fullSrc.includes('netflix.mp4') || fullSrc.includes('sample.mp4')) {
-                continue;
+                return null;
             }
             if (fullSrc.startsWith('//')) {
                 fullSrc = `https:${fullSrc}`;
             } else if (fullSrc.startsWith('/')) {
                 fullSrc = `${this.BASE_URL}${fullSrc}`;
             }
-
-            const isM3U8 = fullSrc.includes('.m3u8');
-            const ext = isM3U8 ? '.m3u8' : '.mp4';
-            const quality = item.quality || '1080p';
-
+            if (!isCleanEnglishStream(fullSrc, item.quality, item.quality)) {
+                return null;
+            }
             const proxyHeaders = {
                 'User-Agent': this.HEADERS['User-Agent'],
                 'Referer': `${this.BASE_URL}/`,
                 'Origin': this.BASE_URL
             };
-            const proxiedUrl = this.createProxyUrl(fullSrc, proxyHeaders);
+            const ok = await verifyPlayableStream(fullSrc, proxyHeaders, 2200);
+            if (!ok) return null;
+            return { fullSrc, quality: item.quality || '1080p', proxyHeaders };
+        }))).filter((x): x is { fullSrc: string; quality: string; proxyHeaders: { 'User-Agent': string; 'Referer': string; 'Origin': string } } => Boolean(x));
+
+        // 3. Normalize & Proxy Streams
+        for (const item of verifiedItems) {
+            const fullSrc = item.fullSrc;
+            const isM3U8 = fullSrc.includes('.m3u8');
+            const quality = item.quality;
+            const proxiedUrl = this.createProxyUrl(fullSrc, item.proxyHeaders);
 
             // Add standard stream entry with full audioTracks metadata
             sources.push({

@@ -10,7 +10,7 @@ import {
     resolveMeowTvNative,
     resolvePurstreamNative,
     resolveRiveStreamClean,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class VidnestProvider extends BaseProvider {
@@ -25,27 +25,17 @@ export class VidnestProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5500)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [v2, meow, purSources, riveSources] = await Promise.all([
+        return collectProviderTasks([
             resolveVidnestV2(
                 media,
                 this.id,
@@ -57,35 +47,29 @@ export class VidnestProvider extends BaseProvider {
                     { name: 'Direct MKV', path: 'vidzee' }
                 ],
                 3200
-            ).catch(() => ({ sources: [], subtitles: [] })),
+            ),
             resolveMeowTvNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 3800
-            ).catch(() => ({ sources: [], subtitles: [] })),
+            ),
             resolvePurstreamNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 3400
-            ).catch(() => []),
+            ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 2400
-            ).catch(() => [])
-        ]);
-
-        return {
-            sources: mergeProviderSources(v2.sources, meow.sources, purSources, riveSources),
-            subtitles: meow.subtitles.length > 0 ? meow.subtitles : v2.subtitles,
-            diagnostics: []
-        };
+            )
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

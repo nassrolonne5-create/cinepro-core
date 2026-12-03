@@ -2,9 +2,7 @@ import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
-    ProviderResult,
-    Source,
-    Subtitle
+    ProviderResult
 } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
@@ -12,7 +10,7 @@ import {
     resolveCinejoyNative,
     resolveMeowTvNative,
     resolveVidnestV2,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class MappleProvider extends BaseProvider {
@@ -30,34 +28,17 @@ export class MappleProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [vidupSettled, cjSettled, meowSettled, v2Settled] = await Promise.allSettled([
-            resolveVidupNative(
-                media,
-                this.id,
-                this.name,
-                (u, h) => this.createProxyUrl(u, h),
-                4800
-            ),
+        return collectProviderTasks([
             resolveCinejoyNative(
                 media,
                 this.id,
@@ -72,6 +53,13 @@ export class MappleProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 4000
             ),
+            resolveVidupNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4800
+            ),
             resolveVidnestV2(
                 media,
                 this.id,
@@ -84,22 +72,7 @@ export class MappleProvider extends BaseProvider {
                 ],
                 3000
             )
-        ]);
-
-        const vidupSources = vidupSettled.status === 'fulfilled' ? vidupSettled.value.sources : ([] as Source[]);
-        const vidupSubs = vidupSettled.status === 'fulfilled' ? vidupSettled.value.subtitles : ([] as Subtitle[]);
-        const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : ([] as Source[]);
-        const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : ([] as Subtitle[]);
-        const meowSources = meowSettled.status === 'fulfilled' ? meowSettled.value.sources : ([] as Source[]);
-        const meowSubs = meowSettled.status === 'fulfilled' ? meowSettled.value.subtitles : ([] as Subtitle[]);
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
-
-        return {
-            sources: mergeProviderSources(cjSources, meowSources, vidupSources, v2Sources),
-            subtitles: [...vidupSubs, ...cjSubs, ...meowSubs, ...v2Subs],
-            diagnostics: []
-        };
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

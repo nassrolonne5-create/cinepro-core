@@ -9,7 +9,9 @@ import {
     resolveVidnestV2,
     resolveIcefyNative,
     resolveMeowTvNative,
-    mergeProviderSources
+    resolvePurstreamNative,
+    resolveCinejoyNative,
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class VidRiftProvider extends BaseProvider {
@@ -28,27 +30,17 @@ export class VidRiftProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [v2Settled, icefySettled, meowSettled] = await Promise.allSettled([
+        return collectProviderTasks([
             resolveVidnestV2(
                 media,
                 this.id,
@@ -59,7 +51,21 @@ export class VidRiftProvider extends BaseProvider {
                     { name: 'Rift Prime', path: 'rpmvid' },
                     { name: 'Rift MKV', path: 'vidzee' }
                 ],
-                3000
+                4000
+            ),
+            resolveCinejoyNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4400
+            ),
+            resolvePurstreamNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4000
             ),
             resolveIcefyNative(
                 media,
@@ -73,22 +79,9 @@ export class VidRiftProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                4000
+                4200
             )
-        ]);
-
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-        const icefySources = icefySettled.status === 'fulfilled' ? icefySettled.value.sources : [];
-        const icefySubs = icefySettled.status === 'fulfilled' ? icefySettled.value.subtitles : [];
-        const meowSources = meowSettled.status === 'fulfilled' ? meowSettled.value.sources : [];
-        const meowSubs = meowSettled.status === 'fulfilled' ? meowSettled.value.subtitles : [];
-
-        return {
-            sources: mergeProviderSources(v2Sources, icefySources, meowSources),
-            subtitles: [...v2Subs, ...icefySubs, ...meowSubs],
-            diagnostics: []
-        };
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

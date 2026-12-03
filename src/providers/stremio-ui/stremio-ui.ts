@@ -2,16 +2,14 @@ import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
-    ProviderResult,
-    Source
+    ProviderResult
 } from '@omss/framework';
-import { purstream } from 'kaizoku-core';
-import { getSourceType } from '../../utils/streamType.js';
 import {
     getMediaSeasonEpisode,
+    resolvePurstreamNative,
     resolveVidnestV2,
     resolveCinejoyNative,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class StremioUIProvider extends BaseProvider {
@@ -26,28 +24,24 @@ export class StremioUIProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        const { season, episode } = getMediaSeasonEpisode(media);
-        const purSources: Source[] = [];
+        getMediaSeasonEpisode(media);
 
-        const [v2Settled, purSettled, cjSettled] = await Promise.allSettled([
+        return collectProviderTasks([
+            resolvePurstreamNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                3600
+            ),
             resolveVidnestV2(
                 media,
                 this.id,
@@ -60,10 +54,6 @@ export class StremioUIProvider extends BaseProvider {
                 ],
                 3000
             ),
-            Promise.race([
-                purstream.fetchSources(media.tmdbId, media.type, season, episode),
-                new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))
-            ]),
             resolveCinejoyNative(
                 media,
                 this.id,
@@ -71,35 +61,7 @@ export class StremioUIProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 4400
             )
-        ]);
-
-        if (purSettled.status === 'fulfilled' && Array.isArray((purSettled.value as any)?.sources)) {
-            for (const src of (purSettled.value as any).sources) {
-                if (!src?.url) continue;
-                purSources.push({
-                    url: src.url,
-                    quality: src.quality || '1080p',
-                    type: getSourceType(src.url, src.isM3U8),
-                    server: 'Direct HTTP',
-                    audioTracks: [{ language: 'en', label: 'English' }],
-                    provider: {
-                        name: `${this.name} (Direct HTTP)`,
-                        id: `${this.id}-directhttp`
-                    }
-                });
-            }
-        }
-
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-        const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : [];
-        const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : [];
-
-        return {
-            sources: mergeProviderSources(purSources, v2Sources, cjSources),
-            subtitles: v2Subs.length > 0 ? v2Subs : cjSubs,
-            diagnostics: []
-        };
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

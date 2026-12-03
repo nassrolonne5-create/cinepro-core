@@ -10,17 +10,16 @@ export function getProviderTier(providerId: string, providerName: string): Provi
     const id = (providerId || '').toLowerCase();
     const name = (providerName || '').toLowerCase();
 
-    // Tier 2: Deep multi-hop scrapers that take longer or frequently hit Cloudflare
+    // Tier 2: Deep slow/metadata-heavy aggregators
     if (
-        id.includes('vidrift') || name.includes('vidrift') ||
-        (id.includes('vidsrc') && !id.includes('vidsrcwin')) ||
         id.includes('talkshow') || name.includes('talkshow') ||
-        id.includes('subtitles') || name.includes('subtitles')
+        id.includes('subtitles') || name.includes('subtitles') ||
+        id.includes('consumet') || id.includes('stremio')
     ) {
         return ProviderTier.TIER_2_DEEP;
     }
 
-    // Tier 1: Fast direct scrapers (trendimovies, videasy, rivestream, embedsu, vidlink, vidgod, cinesu, lmscript, icefy, cinemaarmy, purstream, sflix, superstream, vidfast, watchflix, vidvault, vidsrcwin, vixsrc, cinecat, vidrock, vidzee, streamx)
+    // Tier 1: Fast direct & cached single-flight scrapers (vidrock, vidrift, vidsrc, vidsrcwin, trendimovies, videasy, rivestream, embedsu, vidlink, vidgod, cinesu, lmscript, icefy, cinemaarmy, purstream, superstream, vidfast, watchflix, vidvault, vixsrc, cinecat, vidzee, streamx, animehub)
     return ProviderTier.TIER_1_INSTANT;
 }
 
@@ -530,12 +529,6 @@ export function setupThreePillarArchitecture(server: any) {
         const scrapePromise = (async () => {
             console.log(`[ThreePillars] Cache MISS for ${cacheKey}. Executing Three-Pillar Tiered Strategy.`);
 
-            // Pre-warm shared single-flight upstreams immediately on clean sockets before TMDB lookup & provider stampede
-            try {
-                const { prewarmSharedUpstreams } = await import('./utils/vidnestV2.js');
-                prewarmSharedUpstreams({ tmdbId: id, type, season, episode });
-            } catch {}
-
             let media: any;
             try {
                 const [mediaObj, imdbId, tvShowCached] = await Promise.all([
@@ -603,7 +596,7 @@ export function setupThreePillarArchitecture(server: any) {
                 };
             }
 
-            // Pre-warm metadata-dependent shared engines (e.g. CineJoy) now that title/year/imdbId are resolved
+            // Pre-warm primary shared engines right after TMDB metadata resolves so TMDB sockets never contend with prewarm
             try {
                 const { prewarmSharedUpstreams } = await import('./utils/vidnestV2.js');
                 prewarmSharedUpstreams({
@@ -618,6 +611,7 @@ export function setupThreePillarArchitecture(server: any) {
             } catch {}
 
             const allProviders = sourceService.registry.getProviders()
+                .filter((p: any) => p.id !== 'iptvsports')
                 .filter((p: any) => p.capabilities.supportedContentTypes.includes(type === 'movie' ? 'movies' : 'tv'))
                 .filter((p: any) => p.enabled);
 
@@ -636,9 +630,10 @@ export function setupThreePillarArchitecture(server: any) {
                 const prio = (pid: string) => {
                     const low = (pid || '').toLowerCase();
                     if (
+                        low === 'vidrock' || low === 'vidrift' || low === 'vidsrc' || low === 'vidsrcwin' ||
                         low === 'meowtv' || low === 'purstream' || low === 'lmscript' ||
                         low === 'cinemaarmy' || low === 'icefy' || low === 'vidup' ||
-                        low === 'vidnest' || low === 'vidrock' || low === 'vidzee' ||
+                        low === 'vidnest' || low === 'vidzee' ||
                         low === 'watchflix' || low === 'cinecat' || low === 'vidfast' ||
                         low === 'videasy' || low === 'animehub' || low === 'rivestream'
                     ) return 0;
@@ -690,10 +685,8 @@ export function setupThreePillarArchitecture(server: any) {
                 }
             };
 
-            const getProviderTimeout = (p: any, tier: ProviderTier) => {
-                const low = (p.id || '').toLowerCase();
-                if (low === 'vidup' || low === 'meowtv' || low === 'mapple' || low === 'icefy' || low === 'watchflix' || low === 'cinecat' || low === 'vidfast' || low === 'streamx' || low === 'animehub') return 6000;
-                return tier === ProviderTier.TIER_1_INSTANT ? 5500 : 6500;
+            const getProviderTimeout = (_p: any, tier: ProviderTier) => {
+                return tier === ProviderTier.TIER_1_INSTANT ? 6000 : 6500;
             };
 
             // Wrap provider execution to push into shared pool immediately upon resolution
@@ -800,8 +793,20 @@ export function setupThreePillarArchitecture(server: any) {
             ]);
 
             sanitizeSharedResults(sharedResults);
-            const finalResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
+            let finalResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
             finalResponse.sources = formatAndNamespaceSources(finalResponse.sources, publicBaseUrl);
+
+            if (finalResponse.sources.length === 0) {
+                console.warn(`[ThreePillars] Pass 1 returned 0 sources for ${cacheKey}; running targeted Tier-1 rescue sweep...`);
+                await new Promise((r) => setTimeout(r, 450));
+                const rescueIds = new Set(['vidrock', 'vidrift', 'vidsrc', 'vidsrcwin', 'purstream', 'icefy', 'meowtv', 'vidnest', 'vidup']);
+                const rescueProviders = tier1Providers.filter((p: any) => rescueIds.has(String(p.id || '').toLowerCase()));
+                const rescueTasks = rescueProviders.map((p: any) => makeTask(p, 5800));
+                await runWithConcurrencyLimit(rescueTasks, 6);
+                sanitizeSharedResults(sharedResults);
+                finalResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
+                finalResponse.sources = formatAndNamespaceSources(finalResponse.sources, publicBaseUrl);
+            }
 
             if (finalResponse.sources.length === 0) {
                 throw OMSSErrors.noSourcesAvailable(id, allProviders.length);

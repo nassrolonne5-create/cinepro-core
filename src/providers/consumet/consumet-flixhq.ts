@@ -9,7 +9,7 @@ import {
     resolveVidnestV2,
     resolveVidlinkNative,
     resolveCinejoyNative,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class ConsumetFlixHQProvider extends BaseProvider {
@@ -27,27 +27,17 @@ export class ConsumetFlixHQProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.extractSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.extractSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.extractSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.extractSources(media);
     }
 
     private async extractSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [v2, vl, cj] = await Promise.all([
+        return collectProviderTasks([
             resolveVidnestV2(
                 media,
                 this.id,
@@ -59,28 +49,22 @@ export class ConsumetFlixHQProvider extends BaseProvider {
                     { name: 'Direct MKV', path: 'vidzee' }
                 ],
                 3000
-            ).catch(() => ({ sources: [], subtitles: [] })),
+            ),
             resolveVidlinkNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 3600
-            ).catch(() => ({ sources: [], subtitles: [] })),
+            ),
             resolveCinejoyNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 4400
-            ).catch(() => ({ sources: [], subtitles: [] }))
-        ]);
-
-        return {
-            sources: mergeProviderSources(v2.sources, vl.sources, cj.sources),
-            subtitles: v2.subtitles.length > 0 ? v2.subtitles : (vl.subtitles.length > 0 ? vl.subtitles : cj.subtitles),
-            diagnostics: []
-        };
+            )
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

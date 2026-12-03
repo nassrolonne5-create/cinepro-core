@@ -12,7 +12,11 @@ import {
     verifyPlayableStream,
     resolveVidnestV2,
     resolvePurstreamNative,
-    mergeProviderSources
+    resolveIcefyNative,
+    resolveCinejoyNative,
+    resolveMeowTvNative,
+    collectVerifiedSources,
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class VidrockProvider extends BaseProvider {
@@ -38,22 +42,24 @@ export class VidrockProvider extends BaseProvider {
         const timeout = (ms: number) => new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), ms));
 
         const nativeTask = (async () => {
-            const sources: Source[] = [];
             try {
                 const data: any = await Promise.race([
                     vidrock.fetchSources(media.tmdbId, media.type, season, episode),
                     timeout(3200)
                 ]);
                 const headers = data?.headers || {};
+                const seen = new Set<string>();
 
                 const checks = (data?.sources || []).map(async (src: any) => {
-                    if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) return null;
+                    if (!src?.url || seen.has(src.url) || !isCleanEnglishStream(src.url, src.server, src.quality)) return null;
+                    seen.add(src.url);
                     const srcHeaders = src.headers || headers;
-                    const ok = await verifyPlayableStream(src.url, srcHeaders, 2200);
+                    const ok = await verifyPlayableStream(src.url, srcHeaders, 2800);
                     if (!ok) return null;
                     const srvName = src.server || 'Orion';
                     const srvId = `${this.id}-${srvName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-                    const url = Object.keys(srcHeaders).length > 0 ? this.createProxyUrl(src.url, srcHeaders) : src.url;
+                    const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(src.url);
+                    const url = (forceMimeProxy || Object.keys(srcHeaders).length > 0) ? this.createProxyUrl(src.url, srcHeaders) : src.url;
                     return {
                         url,
                         quality: src.quality || '1080p',
@@ -67,10 +73,9 @@ export class VidrockProvider extends BaseProvider {
                     } as Source;
                 });
 
-                const settled = await Promise.all(checks);
-                for (const s of settled) if (s) sources.push(s);
+                return await collectVerifiedSources<Source>(checks, 2800);
             } catch {}
-            return sources;
+            return [] as Source[];
         })();
 
         const v2Task = resolveVidnestV2(
@@ -83,7 +88,7 @@ export class VidrockProvider extends BaseProvider {
                 { name: 'Orion Prime', path: 'rpmvid' },
                 { name: 'Astra MKV', path: 'vidzee' }
             ],
-            2800
+            4000
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const purTask = resolvePurstreamNative(
@@ -91,13 +96,34 @@ export class VidrockProvider extends BaseProvider {
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            3000
+            4000
         ).catch(() => [] as Source[]);
 
-        const [nativeSources, v2, purSources] = await Promise.all([nativeTask, v2Task, purTask]);
-        const merged = mergeProviderSources(nativeSources, v2.sources, purSources);
+        const iceTask = resolveIcefyNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            4200
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
-        return { sources: merged, subtitles: v2.subtitles, diagnostics: [] };
+        const cineTask = resolveCinejoyNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            4400
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
+
+        const meowTask = resolveMeowTvNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            4200
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
+
+        return collectProviderTasks([nativeTask, v2Task, purTask, iceTask, cineTask, meowTask], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

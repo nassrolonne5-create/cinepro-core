@@ -2,16 +2,14 @@ import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
-    ProviderResult,
-    Source,
-    Subtitle
+    ProviderResult
 } from '@omss/framework';
 import {
     getMediaSeasonEpisode,
     resolveCinemaArmyNative,
     resolveCinejoyNative,
     resolveVidnestV2,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class CinemaArmyProvider extends BaseProvider {
@@ -30,28 +28,18 @@ export class CinemaArmyProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         try {
             getMediaSeasonEpisode(media);
 
-            const [nativeSettled, cjSettled, v2Settled] = await Promise.allSettled([
+            return await collectProviderTasks([
                 resolveCinemaArmyNative(media, this.id, this.name, 3800),
                 resolveCinejoyNative(
                     media,
@@ -72,16 +60,7 @@ export class CinemaArmyProvider extends BaseProvider {
                     ],
                     3000
                 )
-            ]);
-
-            const nativeSources = nativeSettled.status === 'fulfilled' ? nativeSettled.value : ([] as Source[]);
-            const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : ([] as Source[]);
-            const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : ([] as Subtitle[]);
-            const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : ([] as Source[]);
-            const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : ([] as Subtitle[]);
-
-            const sources = mergeProviderSources(nativeSources, cjSources, v2Sources);
-            return { sources, subtitles: [...cjSubs, ...v2Subs], diagnostics: [] };
+            ], 4800);
         } catch {
             return { sources: [], subtitles: [], diagnostics: [] };
         }

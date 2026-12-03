@@ -26,6 +26,9 @@ export class IptvSportsProvider extends BaseProvider {
 
     private findMatchingChannel(media: ProviderMediaObject): string | null {
         const rawId = String(media.tmdbId || '').toLowerCase().trim().replace(/^live[-:]/, '');
+        if (/^\d+$/.test(rawId) || /^tt\d+$/i.test(rawId)) {
+            return null;
+        }
         const title = String(media.title || '').toLowerCase().trim();
 
         const canonicalById = resolveCanonicalChannel(rawId);

@@ -11,7 +11,7 @@ import {
     resolveMeowTvNative,
     resolveCinemaArmyNative,
     resolveVidnestV2,
-    mergeProviderSources
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class VidupProvider extends BaseProvider {
@@ -26,27 +26,17 @@ export class VidupProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [nativeSettled, icefySettled, meowSettled, caSettled, v2Settled] = await Promise.allSettled([
+        return collectProviderTasks([
             resolveVidupNative(
                 media,
                 this.id,
@@ -81,23 +71,7 @@ export class VidupProvider extends BaseProvider {
                 ],
                 3000
             )
-        ]);
-
-        const nativeSources = nativeSettled.status === 'fulfilled' ? nativeSettled.value.sources : [];
-        const nativeSubs = nativeSettled.status === 'fulfilled' ? nativeSettled.value.subtitles : [];
-        const icefySources = icefySettled.status === 'fulfilled' ? icefySettled.value.sources : [];
-        const icefySubs = icefySettled.status === 'fulfilled' ? icefySettled.value.subtitles : [];
-        const meowSources = meowSettled.status === 'fulfilled' ? meowSettled.value.sources : [];
-        const meowSubs = meowSettled.status === 'fulfilled' ? meowSettled.value.subtitles : [];
-        const caSources = caSettled.status === 'fulfilled' ? caSettled.value : [];
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-
-        return {
-            sources: mergeProviderSources(nativeSources, icefySources, meowSources, caSources, v2Sources),
-            subtitles: [...nativeSubs, ...icefySubs, ...meowSubs, ...v2Subs],
-            diagnostics: []
-        };
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

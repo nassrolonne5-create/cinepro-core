@@ -1,12 +1,9 @@
-import { getSourceType } from '../../utils/streamType.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
-    ProviderResult,
-    Source
+    ProviderResult
 } from '@omss/framework';
-import { rivestream } from 'kaizoku-core';
 
 /**
  * Unwraps third-party proxy URLs (such as proxy.valhallastream.com/m3u8?url=...&headers=...)
@@ -85,12 +82,12 @@ export class RivestreamProvider extends BaseProvider {
                 resolveRiveStreamClean,
                 resolveHexaNative,
                 resolveVidnestV2,
-                mergeProviderSources
+                collectProviderTasks
             } = await import('../../utils/vidnestV2.js');
 
             getMediaSeasonEpisode(media);
 
-            const [riveSettled, hexaSettled, v2Settled] = await Promise.allSettled([
+            return await collectProviderTasks([
                 resolveRiveStreamClean(
                     media,
                     this.id,
@@ -117,18 +114,7 @@ export class RivestreamProvider extends BaseProvider {
                     ],
                     3000
                 )
-            ]);
-
-            const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
-            const hexaSources = hexaSettled.status === 'fulfilled' ? hexaSettled.value.sources : [];
-            const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-            const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-
-            return {
-                sources: mergeProviderSources(riveSources, hexaSources, v2Sources),
-                subtitles: v2Subs,
-                diagnostics: []
-            };
+            ], 4800);
         } catch {
             return { sources: [], subtitles: [], diagnostics: [] };
         }

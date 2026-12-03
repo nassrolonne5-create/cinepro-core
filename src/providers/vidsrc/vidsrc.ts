@@ -10,7 +10,9 @@ import {
     resolveMeowTvNative,
     resolveVidnestV2,
     resolveRiveStreamClean,
-    mergeProviderSources
+    resolveIcefyNative,
+    resolvePurstreamNative,
+    collectProviderTasks
 } from '../../utils/vidnestV2.js';
 
 export class VidSrcProvider extends BaseProvider {
@@ -29,27 +31,17 @@ export class VidSrcProvider extends BaseProvider {
     };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return Promise.race([
-            this.fetchSources(media),
-            new Promise<ProviderResult>((resolve) =>
-                setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 5800)
-            )
-        ]).catch(() => ({ sources: [], subtitles: [], diagnostics: [] }));
+        return this.fetchSources(media);
     }
 
     private async fetchSources(media: ProviderMediaObject): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const [cjSettled, meowSettled, v2Settled, riveSettled] = await Promise.allSettled([
+        return collectProviderTasks([
             resolveCinejoyNative(
                 media,
                 this.id,
@@ -62,7 +54,7 @@ export class VidSrcProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                4000
+                4200
             ),
             resolveVidnestV2(
                 media,
@@ -74,30 +66,30 @@ export class VidSrcProvider extends BaseProvider {
                     { name: 'SuperEmbed Prime', path: 'rpmvid' },
                     { name: 'Direct MKV', path: 'vidzee' }
                 ],
-                3000
+                4000
+            ),
+            resolveIcefyNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4200
+            ),
+            resolvePurstreamNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4000
             ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2400
+                3600
             )
-        ]);
-
-        const cjSources = cjSettled.status === 'fulfilled' ? cjSettled.value.sources : [];
-        const cjSubs = cjSettled.status === 'fulfilled' ? cjSettled.value.subtitles : [];
-        const meowSources = meowSettled.status === 'fulfilled' ? meowSettled.value.sources : [];
-        const meowSubs = meowSettled.status === 'fulfilled' ? meowSettled.value.subtitles : [];
-        const v2Sources = v2Settled.status === 'fulfilled' ? v2Settled.value.sources : [];
-        const v2Subs = v2Settled.status === 'fulfilled' ? v2Settled.value.subtitles : [];
-        const riveSources = riveSettled.status === 'fulfilled' ? riveSettled.value : [];
-
-        return {
-            sources: mergeProviderSources(cjSources, meowSources, v2Sources, riveSources),
-            subtitles: [...cjSubs, ...meowSubs, ...v2Subs],
-            diagnostics: []
-        };
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {
