@@ -82,25 +82,31 @@ export async function verifyPlayableStream(
     if (cached && cached.expiresAt > now) return cached.ok;
     if (playableInFlight.has(url)) return playableInFlight.get(url)!;
 
-    let timedOut = false;
+    let transientFailure = false;
     const job = (async () => {
         const reqHeaders: Record<string, string> = {
             'User-Agent': DEFAULT_UA,
             ...headers
         };
-        const effectiveTimeout = Math.max(timeoutMs, 3400);
+        const effectiveTimeout = Math.max(timeoutMs, 4200);
         const controller = new AbortController();
         const timer = setTimeout(() => {
-            timedOut = true;
+            transientFailure = true;
             controller.abort();
         }, effectiveTimeout);
 
         const fetchOnceRetry = async (target: string, init: RequestInit): Promise<Response> => {
             try {
-                return await fetch(target, { ...init, redirect: 'follow', signal: controller.signal });
+                const first = await fetch(target, { ...init, redirect: 'follow', signal: controller.signal });
+                if (first.status === 429 || first.status >= 500) {
+                    try { await first.body?.cancel(); } catch {}
+                    await new Promise((r) => setTimeout(r, 150));
+                    return await fetch(target, { ...init, redirect: 'follow', signal: controller.signal });
+                }
+                return first;
             } catch (err: any) {
                 if (err?.name === 'AbortError' || controller.signal.aborted) throw err;
-                await new Promise((r) => setTimeout(r, 90));
+                await new Promise((r) => setTimeout(r, 120));
                 return await fetch(target, { ...init, redirect: 'follow', signal: controller.signal });
             }
         };
@@ -115,6 +121,7 @@ export async function verifyPlayableStream(
                 res = await fetchOnceRetry(url, { headers: reqHeaders });
             }
             if (!res.ok) {
+                if (res.status === 429 || res.status >= 500) transientFailure = true;
                 try { await res.body?.cancel(); } catch {}
                 return false;
             }
@@ -125,7 +132,10 @@ export async function verifyPlayableStream(
             }
 
             const buf = await readBoundedPrefix(res, 32768);
-            if (buf.length === 0) return false;
+            if (buf.length === 0) {
+                transientFailure = true;
+                return false;
+            }
 
             const headStr = buf.subarray(0, 64).toString('utf8');
             if (headStr.includes('<html') || headStr.includes('<!DOCTYPE') || headStr.includes('WRONG HASH')) {
@@ -144,6 +154,7 @@ export async function verifyPlayableStream(
                     if (!isCleanEnglishStream(variantUrl)) return false;
                     const vRes = await fetchOnceRetry(variantUrl, { headers: reqHeaders });
                     if (!vRes.ok) {
+                        if (vRes.status === 429 || vRes.status >= 500) transientFailure = true;
                         try { await vRes.body?.cancel(); } catch {}
                         return false;
                     }
@@ -165,6 +176,7 @@ export async function verifyPlayableStream(
 
                 const sRes = await fetchOnceRetry(segUrl, { headers: reqHeaders });
                 if (!sRes.ok) {
+                    if (sRes.status === 429 || sRes.status >= 500) transientFailure = true;
                     try { await sRes.body?.cancel(); } catch {}
                     return false;
                 }
@@ -185,10 +197,8 @@ export async function verifyPlayableStream(
                 return false;
             }
             return true;
-        } catch (err: any) {
-            if (err?.name === 'AbortError' || controller.signal.aborted) {
-                timedOut = true;
-            }
+        } catch {
+            transientFailure = true;
             return false;
         } finally {
             clearTimeout(timer);
@@ -198,11 +208,11 @@ export async function verifyPlayableStream(
     playableInFlight.set(url, job);
     try {
         const ok = await job;
-        // Do not poison negative cache if the probe merely timed out under concurrency
-        if (ok || !timedOut) {
+        // Never poison negative cache on transient timeouts, network errors, or 429/5xx bursts
+        if (ok || !transientFailure) {
             playableCache.set(url, {
                 ok,
-                expiresAt: Date.now() + (ok ? PLAYABLE_CACHE_TTL_MS : 60 * 1000)
+                expiresAt: Date.now() + (ok ? PLAYABLE_CACHE_TTL_MS : 20 * 1000)
             });
         }
         return ok;
@@ -402,7 +412,7 @@ export function mergeProviderSources(...sourceLists: Array<Source[] | undefined 
  */
 export async function collectVerifiedSources<T>(
     checks: Array<Promise<T | null | undefined>>,
-    maxWaitMs: number = 2400
+    maxWaitMs: number = 4500
 ): Promise<T[]> {
     if (checks.length === 0) return [];
     const verified: T[] = [];
@@ -413,9 +423,10 @@ export async function collectVerifiedSources<T>(
             })
             .catch(() => {})
     );
+    const effectiveWait = Math.max(maxWaitMs, 4500);
     await Promise.race([
         Promise.allSettled(wrapped),
-        new Promise<void>((resolve) => setTimeout(resolve, maxWaitMs))
+        new Promise<void>((resolve) => setTimeout(resolve, effectiveWait))
     ]);
     return verified;
 }
@@ -427,7 +438,7 @@ export async function collectVerifiedSources<T>(
  */
 export async function collectProviderTasks(
     tasks: Array<Promise<{ sources?: Source[]; subtitles?: Subtitle[] } | Source[] | null | undefined>>,
-    timeoutMs: number = 4800
+    timeoutMs: number = 7500
 ): Promise<{ sources: Source[]; subtitles: Subtitle[]; diagnostics: any[] }> {
     const sourceBatches: Source[][] = [];
     const subtitles: Subtitle[] = [];
@@ -456,9 +467,10 @@ export async function collectProviderTasks(
             .catch(() => {})
     );
 
+    const effectiveTimeout = Math.max(timeoutMs, 7500);
     await Promise.race([
         Promise.allSettled(wrapped),
-        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))
+        new Promise<void>((resolve) => setTimeout(resolve, effectiveTimeout))
     ]);
 
     return {
@@ -475,22 +487,22 @@ export interface VidnestBackendSpec {
 
 // Verified HTTP 200/206 playable promox.vidnest.fun backends
 export const DEFAULT_VIDNEST_BACKENDS: VidnestBackendSpec[] = [
+    { name: 'FlixHQ', path: 'flixhq' },
     { name: 'Lamda HD', path: 'ophim' },
     { name: 'Prime HD', path: 'rpmvid' },
     { name: 'Direct MKV', path: 'vidzee' }
 ];
 
-const HEALTHY_FALLBACK_PATHS = ['ophim', 'rpmvid', 'vidzee'] as const;
+const HEALTHY_FALLBACK_PATHS = ['flixhq', 'ophim', 'rpmvid', 'vidzee'] as const;
 
-function normalizeVidnestBackendPath(path: string, providerId: string): string {
-    // FlixHQ, MoviesAPI, NextGenCloudFabric, OneHD, VidLink, HollyMovieHD, AllMovies, KlikXXI return 502/404/timeout on promox
+export function normalizeVidnestBackendPath(path: string, providerId: string): string {
+    // MoviesAPI, NextGenCloudFabric, OneHD, VidLink, HollyMovieHD, AllMovies, KlikXXI return 502/404/timeout on promox
     if (
         path === 'nextgencloudfabric' ||
         path === 'onehd' ||
         path === 'vidlink' ||
         path === 'hollymoviehd' ||
         path === 'allmovies' ||
-        path === 'flixhq' ||
         path === 'moviesapi' ||
         path === 'yflix' ||
         path === 'rogflix' ||
@@ -518,7 +530,7 @@ async function fetchVidnestBackendRaw(path: string, segment: string, timeoutMs: 
                     const reqUrl = withVidnestNonce(`${VIDNEST_BASE}/${path}/${segment}`);
                     const res = await fetch(reqUrl, {
                         headers: VIDNEST_HEADERS,
-                        signal: AbortSignal.timeout(attempt === 0 ? 3200 : 2200)
+                        signal: AbortSignal.timeout(attempt === 0 ? 4500 : 2800)
                     });
                     if (!res.ok) {
                         // Cache only permanent 403/404/410; retry transient 5xx without poisoning negativeCache
@@ -550,7 +562,7 @@ async function fetchVidnestBackendRaw(path: string, segment: string, timeoutMs: 
         (val) => Boolean(val && (val.url || (Array.isArray(val.streams) && val.streams.length > 0) || (Array.isArray(val.sources) && val.sources.length > 0)))
     );
 
-    const callerTimeout = Math.min(Math.max(timeoutMs, 3600), 4200);
+    const callerTimeout = Math.min(Math.max(timeoutMs, 5000), 7000);
     return Promise.race([
         sharedPromise,
         new Promise<null>((resolve) => setTimeout(() => resolve(null), callerTimeout))
@@ -566,7 +578,7 @@ export async function resolveVidnestV2(
     providerName: string,
     createProxyFn: (url: string, headers?: Record<string, string>) => string,
     backends: VidnestBackendSpec[] = DEFAULT_VIDNEST_BACKENDS,
-    timeoutMs: number = 2800
+    timeoutMs: number = 5500
 ): Promise<{ sources: Source[]; subtitles: Subtitle[] }> {
     const { season, episode } = getMediaSeasonEpisode(media);
     const segment = media.type === 'tv'
@@ -585,7 +597,11 @@ export async function resolveVidnestV2(
         seenPaths.add(mappedPath);
         normalizedBackends.push({ name: b.name, path: mappedPath });
     }
-    // Ensure ophim (reliable on both Movies & TV) is always queried alongside any movie-only path
+    // Ensure flixhq (4K/1080p/720p packed HLS) and ophim (reliable on both Movies & TV) are always queried
+    if (!seenPaths.has('flixhq')) {
+        seenPaths.add('flixhq');
+        normalizedBackends.push({ name: 'FlixHQ', path: 'flixhq' });
+    }
     if (!seenPaths.has('ophim')) {
         seenPaths.add('ophim');
         normalizedBackends.push({ name: 'Lamda HD', path: 'ophim' });
@@ -609,6 +625,18 @@ export async function resolveVidnestV2(
                 }
             }
 
+            const hasPackedVariantList = (packedUrl: string): boolean => {
+                if (!packedUrl.includes('/hls/')) return false;
+                try {
+                    const b64Part = packedUrl.split('/hls/')[1]?.split('/')[0];
+                    if (!b64Part) return false;
+                    const decodedInner = JSON.parse(Buffer.from(b64Part, 'base64url').toString('utf8'));
+                    return Array.isArray(decodedInner?.v) && decodedInner.v.length > 0;
+                } catch {
+                    return false;
+                }
+            };
+
             const pushPackedHlsVariants = async (packedUrl: string) => {
                 if (!packedUrl.includes('/hls/')) return;
                 try {
@@ -620,7 +648,7 @@ export async function resolveVidnestV2(
                         await Promise.allSettled(decodedInner.v.map(async (v: any) => {
                             if (v?.u && isCleanEnglishStream(v.u, b.name, v.q) && !seenUrls.has(v.u)) {
                                 seenUrls.add(v.u);
-                                if (!(await verifyPlayableStream(v.u, innerHeaders, 2400))) return;
+                                if (!(await verifyPlayableStream(v.u, innerHeaders, 2800))) return;
                                 const qLabel = v.q === '2160p' ? '4K' : (v.q || '1080p');
                                 const sLabel = `${b.name} ${qLabel}`;
                                 const proxied = createProxyFn(v.u, innerHeaders);
@@ -642,28 +670,32 @@ export async function resolveVidnestV2(
             };
 
             if (typeof data.url === 'string' && isCleanEnglishStream(data.url, b.name, data.quality)) {
-                if (!seenUrls.has(data.url)) {
+                const isPacked = hasPackedVariantList(data.url);
+                const tasks: Array<Promise<any>> = [pushPackedHlsVariants(data.url)];
+                if (!isPacked && !seenUrls.has(data.url)) {
                     seenUrls.add(data.url);
-                    const ok = await verifyPlayableStream(data.url, data.headers || {}, 2400);
-                    if (ok) {
-                        const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(data.url);
-                        const finalUrl = (!data.url.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || (data.headers && Object.keys(data.headers).length > 0)))
-                            ? createProxyFn(data.url, data.headers || {})
-                            : data.url;
-                        sources.push({
-                            url: finalUrl,
-                            quality: data.quality && data.quality !== 'auto' ? data.quality : '1080p',
-                            type: getSourceType(data.url, data.type === 'hls' || data.url.includes('.m3u8') || data.url.includes('/hls/')),
-                            server: b.name,
-                            audioTracks: [{ language: 'en', label: 'English' }],
-                            provider: {
-                                name: `${providerName} (${b.name})`,
-                                id: `${providerId}-${b.path}`
-                            }
-                        });
-                    }
+                    tasks.push((async () => {
+                        const ok = await verifyPlayableStream(data.url, data.headers || {}, 3400);
+                        if (ok) {
+                            const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(data.url);
+                            const finalUrl = (!data.url.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || (data.headers && Object.keys(data.headers).length > 0)))
+                                ? createProxyFn(data.url, data.headers || {})
+                                : data.url;
+                            sources.push({
+                                url: finalUrl,
+                                quality: data.quality && data.quality !== 'auto' ? data.quality : '1080p',
+                                type: getSourceType(data.url, data.type === 'hls' || data.url.includes('.m3u8') || data.url.includes('/hls/')),
+                                server: b.name,
+                                audioTracks: [{ language: 'en', label: 'English' }],
+                                provider: {
+                                    name: `${providerName} (${b.name})`,
+                                    id: `${providerId}-${b.path}`
+                                }
+                            });
+                        }
+                    })());
                 }
-                await pushPackedHlsVariants(data.url);
+                await Promise.allSettled(tasks);
             }
 
             const streamArr = Array.isArray(data.streams)
@@ -674,34 +706,38 @@ export async function resolveVidnestV2(
                 const rawUrl = s?.url || s?.file || s?.link;
                 const q = s?.quality || s?.language || '1080p';
                 if (!rawUrl || !isCleanEnglishStream(rawUrl, b.name, q)) return;
-                if (!seenUrls.has(rawUrl)) {
+                const isPacked = hasPackedVariantList(rawUrl);
+                const tasks: Array<Promise<any>> = [pushPackedHlsVariants(rawUrl)];
+                if (!isPacked && !seenUrls.has(rawUrl)) {
                     seenUrls.add(rawUrl);
-                    const sHeaders = s.headers || data.headers || {};
-                    if (await verifyPlayableStream(rawUrl, sHeaders, 2400)) {
-                        const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(rawUrl);
-                        const finalUrl = (!rawUrl.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || Object.keys(sHeaders).length > 0))
-                            ? createProxyFn(rawUrl, sHeaders)
-                            : rawUrl;
-                        const sLabel = rawIdx === 0 ? b.name : `${b.name} ${rawIdx + 1}`;
-                        sources.push({
-                            url: finalUrl,
-                            quality: q === 'auto' ? '1080p' : q,
-                            type: getSourceType(rawUrl, s.type === 'hls' || rawUrl.includes('.m3u8') || rawUrl.includes('/hls/')),
-                            server: sLabel,
-                            audioTracks: [{ language: 'en', label: 'English' }],
-                            provider: {
-                                name: `${providerName} (${sLabel})`,
-                                id: `${providerId}-${b.path}-${rawIdx + 1}`
-                            }
-                        });
-                    }
+                    tasks.push((async () => {
+                        const sHeaders = s.headers || data.headers || {};
+                        if (await verifyPlayableStream(rawUrl, sHeaders, 3400)) {
+                            const forceMimeProxy = /money-\d+\.workers\.dev|hscow\.com|fcxmb\.com|cursed\.st|ferb\.st|lightspeed\.st|bright67\.online|1x2\.space/i.test(rawUrl);
+                            const finalUrl = (!rawUrl.toLowerCase().includes('streamflixserver.site') && (forceMimeProxy || Object.keys(sHeaders).length > 0))
+                                ? createProxyFn(rawUrl, sHeaders)
+                                : rawUrl;
+                            const sLabel = rawIdx === 0 ? b.name : `${b.name} ${rawIdx + 1}`;
+                            sources.push({
+                                url: finalUrl,
+                                quality: q === 'auto' ? '1080p' : q,
+                                type: getSourceType(rawUrl, s.type === 'hls' || rawUrl.includes('.m3u8') || rawUrl.includes('/hls/')),
+                                server: sLabel,
+                                audioTracks: [{ language: 'en', label: 'English' }],
+                                provider: {
+                                    name: `${providerName} (${sLabel})`,
+                                    id: `${providerId}-${b.path}-${rawIdx + 1}`
+                                }
+                            });
+                        }
+                    })());
                 }
-                await pushPackedHlsVariants(rawUrl);
+                await Promise.allSettled(tasks);
             }));
         } catch {}
     }));
 
-    const deadlineMs = Math.min(Math.max(timeoutMs, 3800), 4400);
+    const deadlineMs = Math.min(Math.max(timeoutMs, 6800), 7500);
     await Promise.race([
         backendWork,
         new Promise<void>((resolve) => setTimeout(resolve, deadlineMs))
@@ -926,7 +962,7 @@ export async function resolveCinejoyNative(
                         const ia = order.indexOf(a.name);
                         const ib = order.indexOf(b.name);
                         return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-                    }).slice(0, 3);
+                    });
 
                     await Promise.allSettled(servers.map(async (srv) => {
                         try {
@@ -935,7 +971,7 @@ export async function resolveCinejoyNative(
                                 : `https://api.wing.st/?title=${encodeURIComponent(title)}&type=movie&year=${encodeURIComponent(year)}&imdb=${encodeURIComponent(imdb)}&tmdb=${encodeURIComponent(String(media.tmdbId))}&server=${encodeURIComponent(srv.name)}`;
 
                             const encRes = await fetch(`${ENC_DEC_API}/enc-cinejoy?url=${encodeURIComponent(targetUrl)}`, {
-                                signal: AbortSignal.timeout(2800)
+                                signal: AbortSignal.timeout(3800)
                             });
                             if (!encRes.ok) return;
                             const encJson = (await encRes.json()) as any;
@@ -946,7 +982,7 @@ export async function resolveCinejoyNative(
                                 method: 'POST',
                                 body: payload,
                                 headers: CJ_HEADERS,
-                                signal: AbortSignal.timeout(4000)
+                                signal: AbortSignal.timeout(5500)
                             });
                             if (!gRes.ok) return;
                             const gBuf = Buffer.from(await gRes.arrayBuffer());
@@ -959,7 +995,7 @@ export async function resolveCinejoyNative(
                                     text: gBuf.toString('base64url'),
                                     state: encJson.result.state
                                 }),
-                                signal: AbortSignal.timeout(2800)
+                                signal: AbortSignal.timeout(3800)
                             });
                             if (!decRes.ok) return;
                             const decJson = (await decRes.json()) as any;
@@ -971,7 +1007,7 @@ export async function resolveCinejoyNative(
                             if (!playlist || typeof playlist !== 'string' || !isCleanEnglishStream(playlist, srv.name)) {
                                 return;
                             }
-                            const playable = await verifyPlayableStream(playlist, CJ_HEADERS, 2600);
+                            const playable = await verifyPlayableStream(playlist, CJ_HEADERS, 3600);
                             if (!playable) return;
                             const resolvedItem = {
                                 serverName: srv.name,
@@ -991,7 +1027,7 @@ export async function resolveCinejoyNative(
 
         const settled = await Promise.race([
             fullJob,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2600), 4500)))
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 6800), 7500)))
         ]);
         if (Array.isArray(settled) && settled.length > 0) {
             return settled;
@@ -1202,7 +1238,7 @@ export async function resolveHexaNative(
 
         const settled = await Promise.race([
             fullJob,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 3000), 4600)))
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 6800), 7500)))
         ]);
         rawItems = Array.isArray(settled) && settled.length > 0 ? settled : [...sharedPartial];
     }
@@ -1285,7 +1321,7 @@ export async function resolveVidupNative(
                 };
 
                 const s1Res = await fetch(`${ENC_DEC_API}/enc-vidup?text=${encodeURIComponent(token)}&stage=1`, {
-                    signal: AbortSignal.timeout(2500)
+                    signal: AbortSignal.timeout(3500)
                 });
                 const s1Json = (await s1Res.json()) as any;
                 if (s1Json.status !== 200 || !s1Json.result?.stage1) return list;
@@ -1294,7 +1330,7 @@ export async function resolveVidupNative(
                 const p1Res = await fetch(stage1Url, {
                     method: 'POST',
                     headers: { ...xhrHeaders, 'X-CSRF-Token': token1 },
-                    signal: AbortSignal.timeout(2500)
+                    signal: AbortSignal.timeout(3500)
                 });
                 if (!p1Res.ok) {
                     if (p1Res.status === 404 || p1Res.status === 403) {
@@ -1306,7 +1342,7 @@ export async function resolveVidupNative(
                 if (!text1) return list;
 
                 const s2Res = await fetch(`${ENC_DEC_API}/enc-vidup?text=${encodeURIComponent(text1)}&stage=2`, {
-                    signal: AbortSignal.timeout(2500)
+                    signal: AbortSignal.timeout(3500)
                 });
                 const s2Json = (await s2Res.json()) as any;
                 if (s2Json.status !== 200 || !s2Json.result?.servers) return list;
@@ -1315,7 +1351,7 @@ export async function resolveVidupNative(
                 const srvRes = await fetch(serversUrl, {
                     method: 'POST',
                     headers: { ...xhrHeaders, 'X-CSRF-Token': token2 },
-                    signal: AbortSignal.timeout(2500)
+                    signal: AbortSignal.timeout(3500)
                 });
                 const serversEnc = await srvRes.text();
 
@@ -1323,10 +1359,10 @@ export async function resolveVidupNative(
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ text: serversEnc }),
-                    signal: AbortSignal.timeout(2500)
+                    signal: AbortSignal.timeout(3500)
                 });
                 const decSrvJson = (await decSrvRes.json()) as any;
-                const servers = Array.isArray(decSrvJson.result) ? decSrvJson.result.slice(0, 3) : [];
+                const servers = Array.isArray(decSrvJson.result) ? decSrvJson.result.slice(0, 8) : [];
 
                 await Promise.allSettled(servers.map(async (srv: any) => {
                     if (!srv?.data) return;
@@ -1334,19 +1370,19 @@ export async function resolveVidupNative(
                         const strRes = await fetch(`${streamUrl}/${srv.data}`, {
                             method: 'POST',
                             headers: { ...xhrHeaders, 'X-CSRF-Token': token2 },
-                            signal: AbortSignal.timeout(2800)
+                            signal: AbortSignal.timeout(3800)
                         });
                         const strEnc = await strRes.text();
                         const decStrRes = await fetch(`${ENC_DEC_API}/dec-vidup`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ text: strEnc }),
-                            signal: AbortSignal.timeout(2500)
+                            signal: AbortSignal.timeout(3500)
                         });
                         const streamData = (await decStrRes.json()) as any;
                         const res = streamData?.result;
                         if (!res?.url || !isCleanEnglishStream(res.url, srv.name)) return;
-                        const ok = await verifyPlayableStream(String(res.url), reqHeaders, 2400);
+                        const ok = await verifyPlayableStream(String(res.url), reqHeaders, 3400);
                         if (!ok) return;
                         const item = {
                             serverName: srv.name || 'Euro',
@@ -1368,7 +1404,7 @@ export async function resolveVidupNative(
     const settledVidup = await Promise.race([
         rawItemsPromise,
         new Promise<null>((resolve) =>
-            setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 3800), 5400))
+            setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 7000), 8000))
         )
     ]);
     const verifiedItems = Array.isArray(settledVidup) && settledVidup.length > 0 ? settledVidup : [...vidupPartial];
@@ -1628,7 +1664,7 @@ export async function resolveIcefyNative(
                             const score = (n: string) => (/^(TOK|TIK|LUL)/i.test(n) ? 0 : /^(FIL|WIS)/i.test(n) ? 1 : 2);
                             return score(String(a.name)) - score(String(b.name));
                         })
-                        .slice(0, 6);
+                        .slice(0, 12);
 
                     const streamCheckHeaders = {
                         'User-Agent': DEFAULT_UA,
@@ -1639,7 +1675,7 @@ export async function resolveIcefyNative(
                         try {
                             const plRes = await fetch(`${BASE}${srv.url}`, {
                                 headers: { 'User-Agent': DEFAULT_UA, 'Referer': `${BASE}${embedPath}` },
-                                signal: AbortSignal.timeout(2800)
+                                signal: AbortSignal.timeout(3800)
                             });
                             if (!plRes.ok) return;
                             const plData = (await plRes.json()) as any;
@@ -1648,7 +1684,7 @@ export async function resolveIcefyNative(
                             if (seenFiles.has(file) || !isCleanEnglishStream(file, srv.name)) return;
                             seenFiles.add(file);
 
-                            const playable = await verifyPlayableStream(file, streamCheckHeaders, 2400);
+                            const playable = await verifyPlayableStream(file, streamCheckHeaders, 3400);
                             if (!playable) return;
 
                             const entry = { serverName: String(srv.name || 'HD'), file };
@@ -1664,7 +1700,7 @@ export async function resolveIcefyNative(
 
         const settled = await Promise.race([
             fullJob,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2600), 4600)))
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 6800), 7500)))
         ]);
         resolvedPayload = settled && settled.items.length > 0
             ? settled
@@ -1754,7 +1790,7 @@ export async function resolveCinemaArmyNative(
                                     'X-Stream-Token': token,
                                     'Referer': referer
                                 },
-                                signal: AbortSignal.timeout(3000)
+                                signal: AbortSignal.timeout(5000)
                             });
                             if (!res.ok) return;
                             const json = (await res.json()) as any;
@@ -1771,7 +1807,7 @@ export async function resolveCinemaArmyNative(
                                 decodedUrl = out;
                             }
                             if (!decodedUrl.startsWith('http') || !isCleanEnglishStream(decodedUrl, t.name)) return;
-                            const playable = await verifyPlayableStream(decodedUrl, { 'User-Agent': DEFAULT_UA }, 2500);
+                            const playable = await verifyPlayableStream(decodedUrl, { 'User-Agent': DEFAULT_UA }, 3500);
                             if (!playable) return;
                             const entry = { name: t.name, url: decodedUrl };
                             list.push(entry);
@@ -1786,7 +1822,7 @@ export async function resolveCinemaArmyNative(
 
         const settled = await Promise.race([
             sharedPromise,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2400), 4200)))
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 6500), 7500)))
         ]);
         items = Array.isArray(settled) && settled.length > 0 ? settled : [...sharedPartial];
     }
@@ -1839,7 +1875,7 @@ export async function resolveMeowTvNative(
             async () => {
                 const items: Array<{ serverName: string; url: string; headers: Record<string, string> }> = [];
                 const subs: Subtitle[] = [];
-                const serverIds = ['english'];
+                const serverIds = ['english', 'peak'];
                 const streamPath = media.type === 'tv'
                     ? `/streams/tv/${media.tmdbId}/${season}/${episode}`
                     : `/streams/movie/${media.tmdbId}`;
@@ -1849,7 +1885,7 @@ export async function resolveMeowTvNative(
 
                 const subsTask = fetch(`${MT_BASE}${subPath}`, {
                     headers: MT_HEADERS,
-                    signal: AbortSignal.timeout(1800)
+                    signal: AbortSignal.timeout(2200)
                 })
                     .then((r) => (r.ok ? r.json() : null))
                     .then((arr: any) => {
@@ -1875,7 +1911,7 @@ export async function resolveMeowTvNative(
                         const tRes = await fetch(`${MT_BASE}/streams/ticket`, {
                             method: 'POST',
                             headers: MT_HEADERS,
-                            signal: AbortSignal.timeout(2600)
+                            signal: AbortSignal.timeout(3500)
                         });
                         if (!tRes.ok) return;
                         const tJson = (await tRes.json()) as any;
@@ -1883,7 +1919,7 @@ export async function resolveMeowTvNative(
 
                         const sRes = await fetch(`${MT_BASE}${streamPath}?s=${encodeURIComponent(srv)}`, {
                             headers: { ...MT_HEADERS, 'x-stream-ticket': tJson.ticket },
-                            signal: AbortSignal.timeout(2800)
+                            signal: AbortSignal.timeout(3800)
                         });
                         if (!sRes.ok) return;
                         const encData = await sRes.json();
@@ -1892,7 +1928,7 @@ export async function resolveMeowTvNative(
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ data: encData }),
-                            signal: AbortSignal.timeout(2400)
+                            signal: AbortSignal.timeout(3200)
                         });
                         if (!decRes.ok) return;
                         const decJson = (await decRes.json()) as any;
@@ -1906,7 +1942,7 @@ export async function resolveMeowTvNative(
                             'User-Agent': DEFAULT_UA,
                             ...(candidate?.headers || {})
                         };
-                        const playable = await verifyPlayableStream(streamUrl, streamHeaders, 2500);
+                        const playable = await verifyPlayableStream(streamUrl, streamHeaders, 3400);
                         if (!playable) return;
 
                         const entry = {
@@ -1928,7 +1964,7 @@ export async function resolveMeowTvNative(
         const settled = await Promise.race([
             rawPayloadPromise,
             new Promise<null>((resolve) =>
-                setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2600), 4600))
+                setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 6800), 7500))
             )
         ]);
         payload = settled && settled.items.length > 0
@@ -1975,10 +2011,27 @@ export async function resolvePurstreamNative(
             cacheKey,
             async () => {
                 const list: typeof items = [];
+                const seenPurUrls = new Set<string>();
                 try {
-                    let data: any = null;
-                    const mediaTitle = String(media.title || '').trim();
-                    if (mediaTitle && mediaTitle !== String(media.tmdbId)) {
+                    const verifyAndPush = async (src: any, fallbackHdrs: Record<string, string>) => {
+                        if (!src?.url || seenPurUrls.has(src.url) || !isCleanEnglishStream(src.url, src.server, src.quality)) return;
+                        seenPurUrls.add(src.url);
+                        const ok = await verifyPlayableStream(src.url, src.headers || fallbackHdrs, 3400);
+                        if (!ok) return;
+                        const item = {
+                            serverName: src.server || 'PurStream HD',
+                            url: src.url,
+                            quality: src.quality || '1080p',
+                            isM3U8: Boolean(src.isM3U8 || src.url.includes('.m3u8')),
+                            headers: src.headers || fallbackHdrs
+                        };
+                        list.push(item);
+                        sharedPartial.push(item);
+                    };
+
+                    const directApiTask = (async () => {
+                        const mediaTitle = String(media.title || '').trim();
+                        if (!mediaTitle || mediaTitle === String(media.tmdbId)) return;
                         const PUR_HEADERS = {
                             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
                             'Accept': 'application/json, text/plain, */*',
@@ -1993,7 +2046,7 @@ export async function resolvePurstreamNative(
                         if (!matchId) {
                             const sRes = await fetch(
                                 `https://api.purstream.club/api/v1/search-bar/search/${encodeURIComponent(mediaTitle)}`,
-                                { headers: PUR_HEADERS, signal: AbortSignal.timeout(2600) }
+                                { headers: PUR_HEADERS, signal: AbortSignal.timeout(3200) }
                             );
                             if (sRes.ok) {
                                 const sJson = (await sRes.json()) as any;
@@ -2011,47 +2064,37 @@ export async function resolvePurstreamNative(
                             const stUrl = media.type === 'tv'
                                 ? `https://api.purstream.club/api/v1/stream/${matchId}/episode?season=${season}&episode=${episode}`
                                 : `https://api.purstream.club/api/v1/stream/${matchId}`;
-                            const stRes = await fetch(stUrl, { headers: PUR_HEADERS, signal: AbortSignal.timeout(2600) });
+                            const stRes = await fetch(stUrl, { headers: PUR_HEADERS, signal: AbortSignal.timeout(3200) });
                             if (stRes.ok) {
                                 const stJson = (await stRes.json()) as any;
                                 const sourcesList = stJson?.data?.items?.sources;
                                 if (stJson?.type === 'success' && Array.isArray(sourcesList) && sourcesList.length > 0) {
-                                    data = {
-                                        headers: { 'User-Agent': PUR_HEADERS['User-Agent'], 'Referer': 'https://purstream.club/' },
-                                        sources: sourcesList
+                                    const hdrs = { 'User-Agent': PUR_HEADERS['User-Agent'], 'Referer': 'https://purstream.club/' };
+                                    await Promise.allSettled(
+                                        sourcesList
                                             .filter((src: any) => src?.stream_url)
-                                            .map((src: any) => ({
+                                            .map((src: any) => verifyAndPush({
                                                 url: src.stream_url,
                                                 isM3U8: String(src.stream_url).includes('.m3u8') || src.format === 'hls',
                                                 quality: src.source_name || 'Auto',
                                                 server: 'purstream'
-                                            }))
-                                    };
+                                            }, hdrs))
+                                    );
                                 }
                             }
                         }
-                    }
-                    if (!data) {
-                        data = await Promise.race([
+                    })().catch(() => {});
+
+                    const kaizokuTask = (async () => {
+                        const data: any = await Promise.race([
                             purstream.fetchSources(media.tmdbId, media.type, season, episode),
-                            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3800))
+                            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 4800))
                         ]);
-                    }
-                    const hdrs = data?.headers || {};
-                    await Promise.allSettled((data?.sources || []).map(async (src: any) => {
-                        if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) return;
-                        const ok = await verifyPlayableStream(src.url, src.headers || hdrs, 2500);
-                        if (!ok) return;
-                        const item = {
-                            serverName: src.server || 'PurStream HD',
-                            url: src.url,
-                            quality: src.quality || '1080p',
-                            isM3U8: Boolean(src.isM3U8 || src.url.includes('.m3u8')),
-                            headers: src.headers || hdrs
-                        };
-                        list.push(item);
-                        sharedPartial.push(item);
-                    }));
+                        const hdrs = data?.headers || {};
+                        await Promise.allSettled((data?.sources || []).map((src: any) => verifyAndPush(src, hdrs)));
+                    })().catch(() => {});
+
+                    await Promise.allSettled([directApiTask, kaizokuTask]);
                 } catch {}
                 return list;
             },
@@ -2060,7 +2103,7 @@ export async function resolvePurstreamNative(
 
         const settled = await Promise.race([
             rawItemsPromise,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2600), 4500)))
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 6500), 7500)))
         ]);
         items = Array.isArray(settled) && settled.length > 0 ? settled : [...sharedPartial];
     }
@@ -2105,12 +2148,12 @@ export async function resolveLmscriptNative(
                 try {
                     const data: any = await Promise.race([
                         lmscript.fetchSources(media.tmdbId, media.type, season, episode),
-                        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3800))
+                        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 5500))
                     ]);
                     const hdrs = data?.headers || {};
                     await Promise.allSettled((data?.sources || []).map(async (src: any, idx: number) => {
                         if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) return;
-                        const ok = await verifyPlayableStream(src.url, src.headers || hdrs, 2500);
+                        const ok = await verifyPlayableStream(src.url, src.headers || hdrs, 3400);
                         if (!ok) return;
                         const item = {
                             serverName: src.server || `AES Stream ${idx + 1}`,
@@ -2130,7 +2173,7 @@ export async function resolveLmscriptNative(
 
         const settled = await Promise.race([
             rawItemsPromise,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 2400), 4200)))
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 6500), 7500)))
         ]);
         items = Array.isArray(settled) && settled.length > 0 ? settled : [...sharedPartial];
     }
@@ -2178,27 +2221,9 @@ export function prewarmSharedUpstreams(media: {
         imdbId: media.imdbId || ''
     } as any;
 
-    // Prewarm fastest core single-flight upstreams without flooding outbound socket pool
-    fetchVidnestBackendRaw('ophim', segment, 4200)
-        .then((data) => {
-            if (!data || typeof data !== 'object') return;
-            if (typeof data.url === 'string' && isCleanEnglishStream(data.url)) {
-                verifyPlayableStream(data.url, data.headers || {}, 3400).catch(() => {});
-            }
-            const arr = Array.isArray(data.streams) ? data.streams : (Array.isArray(data.sources) ? data.sources : []);
-            for (const s of arr) {
-                const u = s?.url || s?.file || s?.link;
-                if (typeof u === 'string' && isCleanEnglishStream(u)) {
-                    verifyPlayableStream(u, s.headers || data.headers || {}, 3400).catch(() => {});
-                }
-            }
-        })
-        .catch(() => {});
-
-    resolvePurstreamNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4400).catch(() => {});
-    resolveMeowTvNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4400).catch(() => {});
-    resolveIcefyNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4400).catch(() => {});
-    if (media.title) {
-        resolveCinejoyNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 4500).catch(() => {});
+    // Prewarm only the 3 fastest high-yield core upstreams so outbound sockets never saturate on cold bursts
+    for (const backend of ['flixhq', 'ophim'] as const) {
+        fetchVidnestBackendRaw(backend, segment, 5500).catch(() => {});
     }
+    resolvePurstreamNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 6500).catch(() => {});
 }

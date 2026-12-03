@@ -353,6 +353,35 @@ export function mergeSubtitles(targetSubs: any[], newSubs: any[]): any[] {
     return Array.from(map.values());
 }
 
+export function countUniqueUpstreamHosts(srcs: any[], publicBaseUrl: string = 'http://localhost:3000'): number {
+    const hosts = new Set<string>();
+    for (const s of srcs || []) {
+        try {
+            let target = String(s?.url || '');
+            if (target.includes('/v1/proxy')) {
+                const parsed = new URL(target, publicBaseUrl);
+                const dataParam = parsed.searchParams.get('data');
+                if (dataParam) {
+                    const decoded = JSON.parse(decodeURIComponent(dataParam));
+                    if (decoded?.url) target = decoded.url;
+                }
+            }
+            const h = new URL(target).hostname.toLowerCase();
+            if (h) hosts.add(h);
+        } catch {}
+    }
+    return hosts.size;
+}
+
+export function isRichCachedResponse(cached: any, publicBaseUrl: string = 'http://localhost:3000'): boolean {
+    if (!cached || !Array.isArray(cached.sources) || cached.sources.length === 0) return false;
+    const hostCount = countUniqueUpstreamHosts(cached.sources, publicBaseUrl);
+    if (cached._hydrated === true && cached.sources.length >= 25 && hostCount >= 2) {
+        return true;
+    }
+    return cached.sources.length >= 80 && hostCount >= 3;
+}
+
 // Single-flight in-progress requests
 const inFlightRequests = new Map<string, Promise<any>>();
 // Background hydration tracker
@@ -489,31 +518,11 @@ export function setupThreePillarArchitecture(server: any) {
             }
         }
 
-        const countUniqueUpstreamHosts = (srcs: any[]): number => {
-            const hosts = new Set<string>();
-            for (const s of srcs || []) {
-                try {
-                    let target = String(s?.url || '');
-                    if (target.includes('/v1/proxy')) {
-                        const parsed = new URL(target, publicBaseUrl);
-                        const dataParam = parsed.searchParams.get('data');
-                        if (dataParam) {
-                            const decoded = JSON.parse(decodeURIComponent(dataParam));
-                            if (decoded?.url) target = decoded.url;
-                        }
-                    }
-                    const h = new URL(target).hostname.toLowerCase();
-                    if (h) hosts.add(h);
-                } catch {}
-            }
-            return hosts.size;
-        };
-
         const cacheKey = type === 'movie' ? `movie:${id}` : `tv:${id}:s${season}:e${episode}`;
 
         // 1. CACHE CHECK: Instant response if already cached with rich, diverse server set (< 5ms)
         const cached = await sourceService.cache.get(cacheKey);
-        if (cached && Array.isArray(cached.sources) && cached.sources.length >= 20 && countUniqueUpstreamHosts(cached.sources) >= 2) {
+        if (isRichCachedResponse(cached, publicBaseUrl)) {
             console.log(`[ThreePillars] Cache HIT for ${cacheKey} (${cached.sources.length} sources)`);
             return cached;
         }
@@ -686,7 +695,7 @@ export function setupThreePillarArchitecture(server: any) {
             };
 
             const getProviderTimeout = (_p: any, tier: ProviderTier) => {
-                return tier === ProviderTier.TIER_1_INSTANT ? 6000 : 6500;
+                return tier === ProviderTier.TIER_1_INSTANT ? 8500 : 9000;
             };
 
             // Wrap provider execution to push into shared pool immediately upon resolution
@@ -704,44 +713,20 @@ export function setupThreePillarArchitecture(server: any) {
             const tier2Tasks = tier2Providers.map(p => makeTask(p, getProviderTimeout(p, ProviderTier.TIER_2_DEEP)));
 
             // Launch all Tier 1 & Tier 2 providers with high concurrency (backed by single-flight deduplication in vidnestV2)
+            let allTiersSettled = false;
             const tier1Promise = runWithConcurrencyLimit(tier1Tasks, 28);
             const tier2Promise = runWithConcurrencyLimit(tier2Tasks, 10);
-
-            // Fast delivery trigger: wait up to 4500ms OR until both tiers finish
-            const fastDeliveryTimer = new Promise<void>((resolve) => {
-                setTimeout(() => {
-                    resolve();
-                }, 4500);
+            const bothTiersPromise = Promise.allSettled([tier1Promise, tier2Promise]).then((res) => {
+                allTiersSettled = true;
+                return res;
             });
 
-            await Promise.race([Promise.allSettled([tier1Promise, tier2Promise]), fastDeliveryTimer]);
-
-            // Check what we have collected so far
-            sanitizeSharedResults(sharedResults);
-            let initialResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
-            initialResponse.sources = formatAndNamespaceSources(initialResponse.sources, publicBaseUrl);
-
-            const uniqueHostCount = countUniqueUpstreamHosts(initialResponse.sources);
-
-            // Only cut off early when we have BOTH >= 30 sources AND >= 5 distinct upstream hosts (prevents clone-only cutoffs)
-            if (initialResponse.sources.length >= 30 && uniqueHostCount >= 5) {
-                console.log(`[ThreePillars] FAST DELIVERY SUCCESS! Delivering ${initialResponse.sources.length} servers across ${uniqueHostCount} distinct hosts in ~4.8s for ${cacheKey}`);
-
-                sourceService.storeResponseIdMapping(initialResponse.responseId, {
-                    cacheKey,
-                    type,
-                    tmdbId: id,
-                    season,
-                    episode,
-                    createdAt: Date.now()
-                });
-                await sourceService.cache.set(cacheKey, initialResponse, sourceService.cacheTTL.sources);
-
+            const launchBackgroundHarvester = (seedResponse: any) => {
                 backgroundHarvesterActive = true;
                 (async () => {
                     try {
                         console.log(`[ThreePillars] Background Harvester waiting for remaining providers on ${cacheKey}...`);
-                        await Promise.allSettled([tier1Promise, tier2Promise]);
+                        await bothTiersPromise;
 
                         // Stremio addons if available
                         if (sourceService.stremioService?.hasEnabledAddons()) {
@@ -757,7 +742,7 @@ export function setupThreePillarArchitecture(server: any) {
                         const fullResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
                         fullResponse.sources = formatAndNamespaceSources(fullResponse.sources, publicBaseUrl);
 
-                        const currentCached = (await sourceService.cache.get(cacheKey)) || initialResponse;
+                        const currentCached = (await sourceService.cache.get(cacheKey)) || seedResponse;
                         const mergedSources = mergeSources(currentCached.sources || [], fullResponse.sources);
                         const mergedSubs = mergeSubtitles(currentCached.subtitles || [], fullResponse.subtitles);
 
@@ -765,11 +750,12 @@ export function setupThreePillarArchitecture(server: any) {
                             ...currentCached,
                             sources: mergedSources,
                             subtitles: mergedSubs,
-                            diagnostics: [...(currentCached.diagnostics || []), ...(fullResponse.diagnostics || [])]
+                            diagnostics: [...(currentCached.diagnostics || []), ...(fullResponse.diagnostics || [])],
+                            _hydrated: true
                         };
 
                         await sourceService.cache.set(cacheKey, enriched, sourceService.cacheTTL.sources);
-                        console.log(`[ThreePillars] Background Harvester complete for ${cacheKey}! Cache hydrated from ${initialResponse.sources.length} to ${mergedSources.length} servers!`);
+                        console.log(`[ThreePillars] Background Harvester complete for ${cacheKey}! Cache hydrated from ${seedResponse.sources.length} to ${mergedSources.length} servers!`);
                     } catch (err: any) {
                         console.error(`[ThreePillars] Background Harvester error:`, err?.message);
                     } finally {
@@ -781,15 +767,51 @@ export function setupThreePillarArchitecture(server: any) {
                         }
                     }
                 })().catch(() => {});
+            };
+
+            // Fast delivery trigger: wait up to 5500ms OR until both tiers finish
+            const fastDeliveryTimer = new Promise<void>((resolve) => {
+                setTimeout(() => {
+                    resolve();
+                }, 5500);
+            });
+
+            await Promise.race([bothTiersPromise, fastDeliveryTimer]);
+
+            // Check what we have collected so far
+            sanitizeSharedResults(sharedResults);
+            let initialResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
+            initialResponse.sources = formatAndNamespaceSources(initialResponse.sources, publicBaseUrl);
+
+            const uniqueHostCount = countUniqueUpstreamHosts(initialResponse.sources, publicBaseUrl);
+
+            // Cut off early only when we ALREADY have a rich 90+ server set across >= 4 hosts (or everything already finished)
+            if (allTiersSettled || (initialResponse.sources.length >= 90 && uniqueHostCount >= 4)) {
+                console.log(`[ThreePillars] FAST DELIVERY SUCCESS! Delivering ${initialResponse.sources.length} servers across ${uniqueHostCount} distinct hosts for ${cacheKey}`);
+
+                sourceService.storeResponseIdMapping(initialResponse.responseId, {
+                    cacheKey,
+                    type,
+                    tmdbId: id,
+                    season,
+                    episode,
+                    createdAt: Date.now()
+                });
+                const cachePayload = allTiersSettled ? { ...initialResponse, _hydrated: true } : initialResponse;
+                await sourceService.cache.set(cacheKey, cachePayload, sourceService.cacheTTL.sources);
+
+                if (!allTiersSettled) {
+                    launchBackgroundHarvester(initialResponse);
+                }
 
                 return initialResponse;
             }
 
-            // Fallback: Wait for Tier 1 and Tier 2 with a strict 2.5s ceiling so total endpoint latency stays < 7.5s
-            console.log(`[ThreePillars] Fast batch had ${initialResponse.sources.length} servers (${uniqueHostCount} hosts). Awaiting remaining Tier 1 & Tier 2 resolution (max 2.5s)...`);
+            // Fallback: Wait for Tier 1 and Tier 2 up to an extra 3.5s (total 9s ceiling) so slow multi-hop upstreams finish
+            console.log(`[ThreePillars] Fast batch had ${initialResponse.sources.length} servers (${uniqueHostCount} hosts). Awaiting remaining Tier 1 & Tier 2 resolution (max 3.5s)...`);
             await Promise.race([
-                Promise.allSettled([tier1Promise, tier2Promise]),
-                new Promise<void>((resolve) => setTimeout(resolve, 2500))
+                bothTiersPromise,
+                new Promise<void>((resolve) => setTimeout(resolve, 3500))
             ]);
 
             sanitizeSharedResults(sharedResults);
@@ -801,7 +823,7 @@ export function setupThreePillarArchitecture(server: any) {
                 await new Promise((r) => setTimeout(r, 450));
                 const rescueIds = new Set(['vidrock', 'vidrift', 'vidsrc', 'vidsrcwin', 'purstream', 'icefy', 'meowtv', 'vidnest', 'vidup']);
                 const rescueProviders = tier1Providers.filter((p: any) => rescueIds.has(String(p.id || '').toLowerCase()));
-                const rescueTasks = rescueProviders.map((p: any) => makeTask(p, 5800));
+                const rescueTasks = rescueProviders.map((p: any) => makeTask(p, 7500));
                 await runWithConcurrencyLimit(rescueTasks, 6);
                 sanitizeSharedResults(sharedResults);
                 finalResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
@@ -820,7 +842,11 @@ export function setupThreePillarArchitecture(server: any) {
                 episode,
                 createdAt: Date.now()
             });
-            await sourceService.cache.set(cacheKey, finalResponse, sourceService.cacheTTL.sources);
+            const finalCachePayload = allTiersSettled ? { ...finalResponse, _hydrated: true } : finalResponse;
+            await sourceService.cache.set(cacheKey, finalCachePayload, sourceService.cacheTTL.sources);
+            if (!allTiersSettled) {
+                launchBackgroundHarvester(finalResponse);
+            }
             return finalResponse;
         })();
 
