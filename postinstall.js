@@ -123,6 +123,17 @@ if (fs.existsSync(vidcoreFile)) {
     console.log("Patched kaizoku-core vidcore domain.");
 }
 
+// Patch kaizoku-core vidzee server list to request English stream (Vega HD) instead of mislabeled Hindi v3
+const vidzeeCoreFile = 'node_modules/kaizoku-core/dist/providers/movies/vidzee.js';
+if (fs.existsSync(vidzeeCoreFile)) {
+    let code = fs.readFileSync(vidzeeCoreFile, 'utf8');
+    if (code.includes('v6:Hindi')) {
+        code = code.replace(/\{ id: "v6:Hindi", name: "Hindi v3" \}/g, '{ id: "v6:English", name: "Vega HD" }');
+        fs.writeFileSync(vidzeeCoreFile, code);
+        console.log("Patched kaizoku-core vidzee server list to v6:English (Vega HD).");
+    }
+}
+
 // Allow native embed URLs in SourceService validation and dedup
 if (fs.existsSync(sourceServiceFile)) {
     let code = fs.readFileSync(sourceServiceFile, 'utf8');

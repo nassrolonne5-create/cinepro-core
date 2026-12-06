@@ -16,7 +16,10 @@ export function unwrapAndBuildProxyUrl(
 ): string {
     try {
         const parsed = new URL(rawUrl);
-        if (parsed.hostname.includes('valhallastream.com') && parsed.searchParams.get('url')) {
+        if (
+            (parsed.hostname.includes('valhallastream.com') || parsed.hostname.includes('corsflix.net')) &&
+            parsed.searchParams.get('url')
+        ) {
             const innerUrl = parsed.searchParams.get('url')!;
             const rawInnerHeaders = parsed.searchParams.get('headers');
             if (innerUrl.includes('cine4k.mpddash.workers.dev')) {

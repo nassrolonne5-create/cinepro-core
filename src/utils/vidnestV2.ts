@@ -88,7 +88,7 @@ export async function verifyPlayableStream(
             'User-Agent': DEFAULT_UA,
             ...headers
         };
-        const effectiveTimeout = Math.max(timeoutMs, 4200);
+        const effectiveTimeout = Math.max(timeoutMs, 4800);
         const controller = new AbortController();
         const timer = setTimeout(() => {
             transientFailure = true;
@@ -126,10 +126,6 @@ export async function verifyPlayableStream(
                 return false;
             }
             const ctype = (res.headers.get('content-type') || '').toLowerCase();
-            if (ctype.includes('text/html') || ctype.includes('application/json')) {
-                try { await res.body?.cancel(); } catch {}
-                return false;
-            }
 
             const buf = await readBoundedPrefix(res, 32768);
             if (buf.length === 0) {
@@ -164,7 +160,7 @@ export async function verifyPlayableStream(
                     if (!text.includes('#EXT')) return false;
                 }
 
-                // Follow first segment (or init map) from media playlist; readBoundedPrefix stops cleanly after 2KB
+                // Follow first segment (or init map) from media playlist; use Range header so 4K fMP4 segments respond fast
                 let segLine = text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
                 if (!segLine) {
                     const mapMatch = text.match(/#EXT-X-MAP:[^\n]*URI="([^"]+)"/i);
@@ -174,7 +170,11 @@ export async function verifyPlayableStream(
                 const segUrl = new URL(segLine, baseUrl).toString();
                 if (!isCleanEnglishStream(segUrl)) return false;
 
-                const sRes = await fetchOnceRetry(segUrl, { headers: reqHeaders });
+                let sRes = await fetchOnceRetry(segUrl, { headers: { ...reqHeaders, Range: 'bytes=0-4096' } });
+                if (sRes.status === 416) {
+                    try { await sRes.body?.cancel(); } catch {}
+                    sRes = await fetchOnceRetry(segUrl, { headers: reqHeaders });
+                }
                 if (!sRes.ok) {
                     if (sRes.status === 429 || sRes.status >= 500) transientFailure = true;
                     try { await sRes.body?.cancel(); } catch {}
@@ -190,6 +190,10 @@ export async function verifyPlayableStream(
                     return false;
                 }
                 return sBuf.length > 0;
+            }
+
+            if (ctype.includes('text/html') || ctype.includes('application/json')) {
+                return false;
             }
 
             // Reject 70-byte / small dummy PNGs or fake HTML pages on direct binary endpoints
@@ -1453,15 +1457,69 @@ export async function resolveVidupNative(
     return { sources, subtitles };
 }
 
+const RIVE_V2_SECRETS = [
+    'k9Vx2mQp7LzR4nWt', 'bH8cY3jFs6KdP1qN', 'wE5tG9uMx2ZaC7vB', 'pJ4rN8yHk1WqL6sD',
+    'mT7zX3bVc9FnQ2gK', 'dR6vP1wMs8LhY4jZ', 'nC9kB5fGt2QxJ7pW', 'qL3sW8dNy6ZmH1vR',
+    'gM2hJ7pKc4VbT9xF', 'zF4qD6nRx1PwK8mL', 'xN8wT2kVb5YcG3hJ', 'vK1pM6zQs9RdF4nW',
+    'jP5yL9hBc3XtN7mK', 'cW7gR4vKf2MnZ8qP', 'hZ3nQ8xJm6KpD1sV', 'tB6fK1cWp9HvL4yN',
+    'rY9dM4sGx7JqP2wC', 'sQ2vN7bTz5LkW8fH', 'fX4mH9kPd1ZcR6jB', 'yG8pC3wVn4QtM7sK',
+    'uD5jW2fLq8BxN9rT', 'aV1zR6nKg3HpY5mC', 'eK7tB4yMx9WsF2qL', 'iN3cP8vJd6QrH1wZ',
+    'oS6xG1mKt4ZbV7pN', 'lH9wF5qRc2YnK8dM', 'mZ4bT7pNx1VkJ6sG', 'pQ8kL3dWv6CfR9hY',
+    'nR2vY6jHs5MxB4tK', 'wG5cM9zQp8LdN1xF', 'kD7fH2nWr4PqT6vB', 'bJ1xK8sVm3ZcL9yP',
+    'tM6qW4gNd7RpH2fC', 'vC9pZ1kTx5JnY8wS', 'hL3rF7vMb2QdK6nG', 'zP8yN4cJx9WtB1mR',
+    'xS2dV6hKq3GfM7pL', 'qT5mR9wBc1ZpN4kY', 'gK1nJ7fPx8HvC3sW', 'dW4zB2tLm6YqR9vN',
+    'rF8hQ5pKd3MxT1cJ', 'sN6vC1yWg9ZpL4bM', 'fB3kM8xRt2QnH7wP', 'yP7jD4nVs5KcF9gL',
+    'uQ9wT6mZb1RxN3hK', 'aM2cL5pGf8JdV4yS', 'eR4xH1kWn7BtP6qZ', 'iV8fK3sYq2MpC9nD',
+    'oW5nG7vJc4LzT1rB', 'lZ1pS9dKm6YxH8fQ', 'cN7tR3bWx5QpM2vJ', 'jK4mF8yHc1VnD6sL',
+    'wB9qP2gZt7RfK3xM', 'nY6hV4kNs8CdL1pW', 'pD3zM7wGx2TqJ9fR', 'kX8cB5nKp4VmH6yT',
+    'bS1rL9vQd3WfN7jC', 'tF5yK2mPx6ZnG4hV', 'vH7wJ6cRb9LpQ1sM', 'hQ2dN4fMt8YxK5zP',
+    'zG6pW1sVc3JnR8kB', 'xC9mT5hKf7QdM2yL', 'qJ3vB8nZy1WpF4gS', 'gR5kH7dLx9CtN6wV'
+];
+
+const RIVE_V2_SERVICES = [
+    'astron',
+    'faye',
+    'riven',
+    'kismet',
+    'fortress',
+    'asiacloud',
+    'horizon',
+    'auris',
+    'citadel',
+    'riona'
+] as const;
+
+export function generateRiveKeyV2(id?: string | number, nowMs: number = Date.now()): string {
+    const n = id == null || String(id).length === 0 ? '__rive_global__' : String(id);
+    const bytes = Buffer.from(n, 'utf8');
+    let t = 2166136261;
+    for (let i = 0; i < bytes.length; i++) {
+        t ^= bytes[i];
+        t = Math.imul(t, 16777619) >>> 0;
+    }
+    const idx = (t >>> 0) % RIVE_V2_SECRETS.length;
+    const day = Math.floor(nowMs / 86400000);
+    const derivedKey = crypto
+        .createHmac('sha256', 'rv_ppr_9f4c2e8a71b0d635_prod_v2')
+        .update(`rive-key-v2:${day}:${RIVE_V2_SECRETS[idx]}`)
+        .digest();
+    const sig = crypto
+        .createHmac('sha256', derivedKey)
+        .update(`${day}:${n.length}:${n}`)
+        .digest()
+        .subarray(0, 18);
+    return sig.toString('base64url');
+}
+
 /**
- * Resolves clean, unwrapped English streams from RiveStream with strict filtering and single-flight caching.
+ * Resolves clean, unwrapped English streams from RiveStream v2 (rive-key-v2 HMAC signing) with strict filtering and single-flight caching.
  */
 export async function resolveRiveStreamClean(
     media: ProviderMediaObject,
     providerId: string,
     providerName: string,
     createProxyFn: (url: string, headers?: Record<string, string>) => string,
-    timeoutMs: number = 3200
+    timeoutMs: number = 3800
 ): Promise<Source[]> {
     const { season, episode } = getMediaSeasonEpisode(media);
     const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
@@ -1478,70 +1536,140 @@ export async function resolveRiveStreamClean(
             cacheKey,
             async () => {
                 const list: typeof verifiedItems = [];
+                const seen = new Set<string>();
                 try {
-                    const healthKey = 'rivestream:upstream_health';
-                    const healthNeg = negativeCache.get(healthKey);
-                    if (healthNeg && healthNeg > Date.now()) {
-                        return list;
-                    }
-                    try {
-                        const probeRes = await fetch('https://www.rivestream.app/api/backendfetch?requestID=VideoProviderServices&secretKey=topSecret', {
-                            headers: { 'User-Agent': DEFAULT_UA, 'Referer': 'https://www.rivestream.app/' },
-                            signal: AbortSignal.timeout(1600)
-                        });
-                        if (!probeRes.ok) {
-                            try { await probeRes.body?.cancel(); } catch {}
-                            negativeCache.set(healthKey, Date.now() + 2 * 60 * 1000);
-                            return list;
-                        }
-                        try { await probeRes.body?.cancel(); } catch {}
-                    } catch {
-                        negativeCache.set(healthKey, Date.now() + 2 * 60 * 1000);
-                        return list;
-                    }
-                    const data: any = await Promise.race([
-                        rivestream.fetchSources(media.tmdbId, media.type, season, episode),
-                        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3600))
-                    ]);
-                    if (data && Array.isArray(data.sources) && data.sources.length > 0) {
-                        const defaultHeaders = data.headers || {};
-                        const seen = new Set<string>();
-                        await Promise.allSettled(data.sources.slice(0, 12).map(async (src: any) => {
-                            if (!src?.url || seen.has(src.url)) return;
-                            seen.add(src.url);
-                            if (!isCleanEnglishStream(src.url, src.server, src.quality)) return;
+                    const tmdbId = String(media.tmdbId);
+                    const idKey = generateRiveKeyV2(tmdbId);
+                    const isTv = media.type === 'tv';
+                    const reqId = isTv ? 'tvVideoProvider' : 'movieVideoProvider';
+                    const tvParams = isTv ? `&season=${season}&episode=${episode}` : '';
 
-                            let probeUrl = src.url;
-                            let probeHeaders: Record<string, string> = src.headers || defaultHeaders || {};
+                    const verifyAndPushItem = async (
+                        rawUrl: string,
+                        probeUrl: string,
+                        probeHeaders: Record<string, string>,
+                        serverLabel: string,
+                        qualityLabel: string,
+                        isM3U8: boolean
+                    ) => {
+                        if (!probeUrl || seen.has(probeUrl)) return;
+                        seen.add(probeUrl);
+                        if (!isCleanEnglishStream(probeUrl, serverLabel, qualityLabel)) return;
+                        const ok = await verifyPlayableStream(probeUrl, probeHeaders, 3400);
+                        if (!ok) return;
+                        const item = {
+                            rawUrl,
+                            probeUrl,
+                            probeHeaders,
+                            server: serverLabel,
+                            quality: qualityLabel,
+                            isM3U8
+                        };
+                        list.push(item);
+                        sharedPartial.push(item);
+                    };
+
+                    await Promise.allSettled(
+                        RIVE_V2_SERVICES.map(async (svc) => {
                             try {
-                                const parsed = new URL(src.url);
-                                if (parsed.hostname.includes('valhallastream.com') && parsed.searchParams.get('url')) {
-                                    probeUrl = parsed.searchParams.get('url')!;
-                                    const rawInnerH = parsed.searchParams.get('headers');
-                                    if (probeUrl.includes('cine4k.mpddash.workers.dev')) {
-                                        probeHeaders = { 'User-Agent': DEFAULT_UA };
-                                    } else if (rawInnerH) {
-                                        try { probeHeaders = JSON.parse(rawInnerH); } catch {}
-                                    }
-                                }
+                                const cb = svc === 'citadel' ? `&cb=${Math.floor(Date.now() / 3e6)}` : '';
+                                const url = `https://www.rivestream.app/api/backendfetch?requestID=${reqId}&id=${encodeURIComponent(tmdbId)}${tvParams}&service=${svc}${cb}&secretKey=${encodeURIComponent(idKey)}&proxyMode=undefined`;
+                                const res = await fetch(url, {
+                                    headers: {
+                                        'User-Agent': DEFAULT_UA,
+                                        'Referer': 'https://www.rivestream.app/',
+                                        'Accept': 'application/json'
+                                    },
+                                    signal: AbortSignal.timeout(3800)
+                                });
+                                if (!res.ok) return;
+                                const json = (await res.json()) as any;
+                                const sourcesArr = json?.data?.sources;
+                                if (!Array.isArray(sourcesArr) || sourcesArr.length === 0) return;
+
+                                await Promise.allSettled(
+                                    sourcesArr.slice(0, 6).map(async (src: any, idx: number) => {
+                                        const rawUrl = String(src?.url || '');
+                                        if (!rawUrl) return;
+                                        const rawQual = String(src?.quality || '1080p');
+                                        const baseServer = String(src?.source || (svc.charAt(0).toUpperCase() + svc.slice(1)));
+                                        if (!isCleanEnglishStream(rawUrl, baseServer, rawQual)) return;
+
+                                        let probeUrl = rawUrl;
+                                        let probeHeaders: Record<string, string> = {
+                                            'User-Agent': DEFAULT_UA,
+                                            'Referer': 'https://www.rivestream.app/'
+                                        };
+                                        try {
+                                            const parsed = new URL(rawUrl);
+                                            if (
+                                                (parsed.hostname.includes('valhallastream.com') || parsed.hostname.includes('corsflix.net')) &&
+                                                parsed.searchParams.get('url')
+                                            ) {
+                                                probeUrl = parsed.searchParams.get('url')!;
+                                                const rawInnerH = parsed.searchParams.get('headers');
+                                                if (probeUrl.includes('cine4k.mpddash.workers.dev')) {
+                                                    probeHeaders = { 'User-Agent': DEFAULT_UA };
+                                                } else if (rawInnerH) {
+                                                    try {
+                                                        probeHeaders = JSON.parse(rawInnerH);
+                                                    } catch {}
+                                                }
+                                            }
+                                        } catch {}
+
+                                        // Unpack multi-resolution /hls/<base64> playlists (e.g. Riven & AsiaCloud earn-*.workers.dev)
+                                        if (probeUrl.includes('/hls/')) {
+                                            try {
+                                                const b64Part = probeUrl.split('/hls/')[1]?.split('/')[0];
+                                                if (b64Part) {
+                                                    const decodedInner = JSON.parse(Buffer.from(b64Part, 'base64url').toString('utf8'));
+                                                    const innerHeaders = decodedInner?.h || { Referer: 'https://www.movy.sx/' };
+                                                    if (Array.isArray(decodedInner?.v) && decodedInner.v.length > 0) {
+                                                        await Promise.allSettled(
+                                                            decodedInner.v.map(async (v: any) => {
+                                                                if (!v?.u) return;
+                                                                const qLabel = v.q === '2160p' ? '4K' : (v.q || '1080p');
+                                                                await verifyAndPushItem(
+                                                                    v.u,
+                                                                    v.u,
+                                                                    innerHeaders,
+                                                                    `${baseServer} ${qLabel}`,
+                                                                    qLabel,
+                                                                    true
+                                                                );
+                                                            })
+                                                        );
+                                                        return;
+                                                    }
+                                                }
+                                            } catch {}
+                                        }
+
+                                        const cleanQual =
+                                            rawQual.includes('4K') || rawQual.includes('2160')
+                                                ? '4K'
+                                                : rawQual.includes('1080')
+                                                    ? '1080p'
+                                                    : rawQual.includes('720')
+                                                        ? '720p'
+                                                        : rawQual.includes('480')
+                                                            ? '480p'
+                                                            : '1080p';
+                                        const serverLabel = sourcesArr.length > 1 ? `${baseServer} ${idx + 1}` : baseServer;
+                                        await verifyAndPushItem(
+                                            rawUrl,
+                                            probeUrl,
+                                            probeHeaders,
+                                            serverLabel,
+                                            cleanQual,
+                                            Boolean(src.isM3U8 || src.format === 'hls' || probeUrl.includes('.m3u8') || probeUrl.includes('/segment/'))
+                                        );
+                                    })
+                                );
                             } catch {}
-
-                            if (!isCleanEnglishStream(probeUrl, src.server, src.quality)) return;
-                            const ok = await verifyPlayableStream(probeUrl, probeHeaders, 2500);
-                            if (!ok) return;
-
-                            const item = {
-                                rawUrl: src.url,
-                                probeUrl,
-                                probeHeaders,
-                                server: src.server || 'Mirage',
-                                quality: src.quality || '1080p',
-                                isM3U8: Boolean(src.isM3U8)
-                            };
-                            list.push(item);
-                            sharedPartial.push(item);
-                        }));
-                    }
+                        })
+                    );
                 } catch {}
                 return list;
             },
@@ -1550,7 +1678,7 @@ export async function resolveRiveStreamClean(
 
         const settled = await Promise.race([
             fullJob,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 3400), 4200)))
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(Math.max(timeoutMs, 4200), 6200)))
         ]);
         verifiedItems = Array.isArray(settled) && settled.length > 0 ? settled : [...sharedPartial];
     }
@@ -2051,8 +2179,9 @@ export async function resolvePurstreamNative(
                             if (sRes.ok) {
                                 const sJson = (await sRes.json()) as any;
                                 const itemsList = sJson?.data?.items?.movies?.items || [];
-                                const lowerTitle = mediaTitle.toLowerCase();
-                                const exact = itemsList.find((it: any) => it?.type === media.type && String(it?.title || '').toLowerCase() === lowerTitle)
+                                const norm = (str: string) => str.replace(/[^a-z0-9]+/gi, ' ').trim().toLowerCase();
+                                const normTarget = norm(mediaTitle);
+                                const exact = itemsList.find((it: any) => it?.type === media.type && norm(String(it?.title || '')) === normTarget)
                                     || itemsList.find((it: any) => it?.type === media.type);
                                 if (exact?.id) {
                                     matchId = exact.id;

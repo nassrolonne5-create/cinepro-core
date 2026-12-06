@@ -48,11 +48,18 @@ export class VidzeeProvider extends BaseProvider {
                 ]);
                 const headers = data?.headers || {};
                 const checks = (data?.sources || []).map(async (src: any) => {
-                    if (!src?.url || !isCleanEnglishStream(src.url, src.server, src.quality)) {
+                    if (!src?.url) return null;
+                    const rawServer = String(src.server || 'TCloud');
+                    const normalizedServer =
+                        rawServer.toLowerCase().includes('hindi') &&
+                        (src.url.includes('hscow.com') || src.url.includes('fcxmb.com'))
+                            ? 'Vega HD'
+                            : rawServer;
+                    if (!isCleanEnglishStream(src.url, normalizedServer, src.quality)) {
                         return null;
                     }
                     const srcHeaders = src.headers || headers;
-                    const ok = await verifyPlayableStream(src.url, srcHeaders, 2200);
+                    const ok = await verifyPlayableStream(src.url, srcHeaders, 2800);
                     if (!ok) return null;
 
                     const url = unwrapAndBuildProxyUrl(
@@ -60,20 +67,19 @@ export class VidzeeProvider extends BaseProvider {
                         srcHeaders,
                         (u, h) => this.createProxyUrl(u, h)
                     );
-                    const sName = src.server || 'TCloud';
                     return {
                         url,
-                        quality: src.quality || '1080p',
+                        quality: src.quality && src.quality !== 'Auto' ? src.quality : '1080p',
                         type: src.isM3U8 || src.url.includes('.m3u8') ? 'hls' : 'mp4',
-                        server: sName,
+                        server: normalizedServer,
                         audioTracks: [{ language: 'en', label: 'English' }],
                         provider: {
-                            name: `${this.name} (${sName})`,
-                            id: `${this.id}-${sName.toLowerCase().replace(/[^a-z0-9]/g, '')}`
+                            name: `${this.name} (${normalizedServer})`,
+                            id: `${this.id}-${normalizedServer.toLowerCase().replace(/[^a-z0-9]/g, '')}`
                         }
                     } as Source;
                 });
-                return await collectVerifiedSources<Source>(checks, 2400);
+                return await collectVerifiedSources<Source>(checks, 3200);
             } catch {}
             return [] as Source[];
         })();

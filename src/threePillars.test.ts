@@ -9,8 +9,10 @@ import {
 import {
     DEFAULT_VIDNEST_BACKENDS,
     normalizeVidnestBackendPath,
-    collectProviderTasks
+    collectProviderTasks,
+    generateRiveKeyV2
 } from './utils/vidnestV2.js';
+import { unwrapAndBuildProxyUrl } from './providers/rivestream/rivestream.js';
 
 test('DEFAULT_VIDNEST_BACKENDS includes flixhq alongside ophim, rpmvid, and vidzee', () => {
     const paths = DEFAULT_VIDNEST_BACKENDS.map((b) => b.path);
@@ -75,4 +77,31 @@ test('collectProviderTasks resolves immediately when all tasks finish fast', asy
     ], 4800);
     assert.equal(res.sources.length, 2);
     assert.ok(Date.now() - t0 < 1000);
+});
+
+test('generateRiveKeyV2 produces deterministic 24-char base64url HMAC signature', () => {
+    const fixedTime = 1796515200000;
+    const key1 = generateRiveKeyV2('299536', fixedTime);
+    const key2 = generateRiveKeyV2('299536', fixedTime);
+    const globalKey = generateRiveKeyV2(undefined, fixedTime);
+    assert.equal(key1, key2);
+    assert.equal(key1.length, 24);
+    assert.match(key1, /^[A-Za-z0-9_-]{24}$/);
+    assert.notEqual(key1, globalKey);
+});
+
+test('unwrapAndBuildProxyUrl unwraps cors.corsflix.net and preserves inner headers', () => {
+    const innerUrl = 'https://67.rivo.st/m3u8-proxy.m3u8?p=test';
+    const innerHeaders = { Origin: 'https://f.rivo.st', Referer: 'https://f.rivo.st/' };
+    const wrapped = `https://cors.corsflix.net/m3u8?url=${encodeURIComponent(innerUrl)}&headers=${encodeURIComponent(JSON.stringify(innerHeaders))}`;
+    let capturedUrl = '';
+    let capturedHeaders: Record<string, string> | undefined;
+    const out = unwrapAndBuildProxyUrl(wrapped, undefined, (u, h) => {
+        capturedUrl = u;
+        capturedHeaders = h;
+        return `http://localhost:3000/v1/proxy?url=${encodeURIComponent(u)}`;
+    });
+    assert.equal(capturedUrl, innerUrl);
+    assert.deepEqual(capturedHeaders, innerHeaders);
+    assert.ok(out.includes(encodeURIComponent(innerUrl)));
 });

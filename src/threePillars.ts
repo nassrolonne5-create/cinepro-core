@@ -244,8 +244,8 @@ export function formatAndNamespaceSources(sources: any[], publicBaseUrl: string 
             src.type = 'mp4';
         }
 
-        // Universal Mirage 4K (cine4k.mpddash.workers.dev) & ValhallaStream unwrapper
-        if (src.url && src.url.includes('valhallastream.com')) {
+        // Universal Mirage 4K (cine4k.mpddash.workers.dev), ValhallaStream & CorsFlix unwrapper
+        if (src.url && (src.url.includes('valhallastream.com') || src.url.includes('corsflix.net'))) {
             try {
                 const parsed = new URL(src.url);
                 const innerUrl = parsed.searchParams.get('url');
