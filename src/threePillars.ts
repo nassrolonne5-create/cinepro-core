@@ -295,29 +295,6 @@ export function formatAndNamespaceSources(sources: any[], publicBaseUrl: string 
             if (src.url.startsWith('/v1/proxy')) {
                 src.url = publicBaseUrl + src.url;
             }
-        } else if (src.url && src.url.includes('/v1/live/')) {
-            src.url = src.url.replace(/^https?:\/\/[^/]+(?=\/v1\/live\/)/, publicBaseUrl);
-            if (src.url.startsWith('/v1/live/')) {
-                src.url = publicBaseUrl + src.url;
-            }
-        }
-
-        if (src.masterUrl && src.masterUrl.includes('/v1/live/')) {
-            src.masterUrl = src.masterUrl.replace(/^https?:\/\/[^/]+(?=\/v1\/live\/)/, publicBaseUrl);
-            if (src.masterUrl.startsWith('/v1/live/')) {
-                src.masterUrl = publicBaseUrl + src.masterUrl;
-            }
-        }
-
-        if (Array.isArray(src.qualities)) {
-            for (const q of src.qualities) {
-                if (q?.url && q.url.includes('/v1/live/')) {
-                    q.url = q.url.replace(/^https?:\/\/[^/]+(?=\/v1\/live\/)/, publicBaseUrl);
-                    if (q.url.startsWith('/v1/live/')) {
-                        q.url = publicBaseUrl + q.url;
-                    }
-                }
-            }
         }
     }
 
@@ -490,34 +467,7 @@ export function setupThreePillarArchitecture(server: any) {
 
     // Core Progressive Engine
     async function executeThreePillars(type: 'movie' | 'tv', id: string, season?: number, episode?: number) {
-        const cleanId = String(id || '').trim();
         const publicBaseUrl = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3000';
-
-        // Direct fast-path for Live IPTV channel slugs (e.g., 'bein-sports-1-ar', 'ssc-sport-1', 'live:sky-sports-main-event')
-        // Avoids firing 45 VOD movie scrapers or caching short-lived live tokens in the multi-hour VOD SQLite cache.
-        if (cleanId && !/^\d+$/.test(cleanId) && !/^tt\d+$/i.test(cleanId)) {
-            const iptvProvider = sourceService.registry
-                .getProviders()
-                .find((p: any) => p.id === 'iptvsports' && p.enabled);
-            if (iptvProvider) {
-                const liveMedia = {
-                    tmdbId: cleanId,
-                    imdbId: '',
-                    title: cleanId,
-                    type,
-                    year: new Date().getFullYear(),
-                    season: Number(season || 1),
-                    episode: Number(episode || 1)
-                };
-                const liveRes = await scrapeProviderSafely(iptvProvider, type, liveMedia, 6500);
-                if (liveRes && Array.isArray(liveRes.sources) && liveRes.sources.length > 0) {
-                    const built = sourceService.buildResponse([liveRes]);
-                    built.sources = formatAndNamespaceSources(built.sources, publicBaseUrl);
-                    return built;
-                }
-            }
-        }
-
         const cacheKey = type === 'movie' ? `movie:${id}` : `tv:${id}:s${season}:e${episode}`;
 
         // 1. CACHE CHECK: Instant response if already cached with rich, diverse server set (< 5ms)
@@ -620,7 +570,6 @@ export function setupThreePillarArchitecture(server: any) {
             } catch {}
 
             const allProviders = sourceService.registry.getProviders()
-                .filter((p: any) => p.id !== 'iptvsports')
                 .filter((p: any) => p.capabilities.supportedContentTypes.includes(type === 'movie' ? 'movies' : 'tv'))
                 .filter((p: any) => p.enabled);
 
@@ -866,76 +815,14 @@ export function setupThreePillarArchitecture(server: any) {
         }
     }
 
-    const isLiveChannelRequest = (id: string): boolean => {
-        const str = String(id || '').trim().toLowerCase();
-        return !/^\d{1,20}$/.test(str);
-    };
-
-    const resolveDirectIptvSource = async (type: 'movie' | 'tv', id: string, season = 1, episode = 1) => {
-        const cacheKey = type === 'movie' ? `movie:${id}` : `tv:${id}:s${season}:e${episode}`;
-        const publicBaseUrl =
-            process.env.PUBLIC_URL ||
-            process.env.RENDER_EXTERNAL_URL ||
-            process.env.DETECTED_PUBLIC_URL ||
-            'http://localhost:3000';
-        const iptvProvider = sourceService.registry.getProviders().find((p: any) => p.id === 'iptvsports');
-        try {
-            if (!iptvProvider) {
-                throw OMSSErrors.invalidTmdbId(id);
-            }
-            const mediaObj = {
-                tmdbId: id,
-                imdbId: '',
-                title: id,
-                type,
-                year: new Date().getFullYear(),
-                season,
-                episode,
-                s: season,
-                e: episode
-            };
-            const res = type === 'movie'
-                ? await iptvProvider.getMovieSources(mediaObj)
-                : await iptvProvider.getTVSources(mediaObj);
-            if (!res || !Array.isArray(res.sources) || res.sources.length === 0) {
-                throw OMSSErrors.noSourcesAvailable(id, 1);
-            }
-            const built = sourceService.buildResponse([res]);
-            built.sources = formatAndNamespaceSources(built.sources, publicBaseUrl);
-
-            const listeners = sseListeners.get(cacheKey);
-            if (listeners && listeners.size > 0) {
-                for (const src of built.sources) {
-                    for (const l of listeners) {
-                        try { l({ type: 'source', data: src }); } catch {}
-                    }
-                }
-            }
-            return built;
-        } finally {
-            const listeners = sseListeners.get(cacheKey);
-            if (listeners && listeners.size > 0) {
-                for (const l of listeners) {
-                    try { l({ type: 'done', data: { status: 'complete' } }); } catch {}
-                }
-            }
-        }
-    };
-
     // Override getMovieSources
     sourceService.getMovieSources = async function (tmdbId: string) {
-        if (isLiveChannelRequest(tmdbId)) {
-            return await resolveDirectIptvSource('movie', tmdbId);
-        }
         await sourceService.tmdbValidator.validateMovie(tmdbId);
         return await executeThreePillars('movie', tmdbId);
     };
 
     // Override getTVSources
     sourceService.getTVSources = async function (tmdbId: string, season: number, episode: number) {
-        if (isLiveChannelRequest(tmdbId)) {
-            return await resolveDirectIptvSource('tv', tmdbId, season, episode);
-        }
         await sourceService.tmdbValidator.validateTVEpisode(tmdbId, season, episode);
         return await executeThreePillars('tv', tmdbId, season, episode);
     };
