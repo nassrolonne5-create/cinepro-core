@@ -10,17 +10,22 @@ import {
     DEFAULT_VIDNEST_BACKENDS,
     normalizeVidnestBackendPath,
     collectProviderTasks,
-    generateRiveKeyV2
+    generateRiveKeyV2,
+    isCleanEnglishStream
 } from './utils/vidnestV2.js';
 import { unwrapAndBuildProxyUrl } from './providers/rivestream/rivestream.js';
 
-test('DEFAULT_VIDNEST_BACKENDS includes flixhq alongside ophim, rpmvid, and vidzee', () => {
+test('DEFAULT_VIDNEST_BACKENDS keeps healthy flixhq/vidzee and remaps dead rpmvid/ophim', () => {
     const paths = DEFAULT_VIDNEST_BACKENDS.map((b) => b.path);
     assert.ok(paths.includes('flixhq'));
-    assert.ok(paths.includes('ophim'));
-    assert.ok(paths.includes('rpmvid'));
     assert.ok(paths.includes('vidzee'));
+    assert.ok(!paths.includes('ophim'));
+    assert.ok(!paths.includes('rpmvid'));
     assert.equal(normalizeVidnestBackendPath('flixhq', 'vidsrc'), 'flixhq');
+    const mappedRpm = normalizeVidnestBackendPath('rpmvid', 'vidsrc');
+    const mappedOphim = normalizeVidnestBackendPath('ophim', 'vidsrc');
+    assert.ok(mappedRpm === 'flixhq' || mappedRpm === 'vidzee');
+    assert.ok(mappedOphim === 'flixhq' || mappedOphim === 'vidzee');
 });
 
 test('isRichCachedResponse rejects small unhydrated partial caches and accepts rich or hydrated caches', () => {
@@ -105,3 +110,37 @@ test('unwrapAndBuildProxyUrl unwraps cors.corsflix.net and preserves inner heade
     assert.deepEqual(capturedHeaders, innerHeaders);
     assert.ok(out.includes(encodeURIComponent(innerUrl)));
 });
+
+test('formatAndNamespaceSources is idempotent and normalizes space-prefixed provider labels', () => {
+    const first = formatAndNamespaceSources([
+        { url: 'https://cdn1.example.com/a.mkv', server: 'Icefy MKV', quality: '1080p', type: 'mkv', provider: { id: 'icefy', name: 'Icefy' } },
+        { url: 'https://cdn2.example.com/b.m3u8', server: 'FlixHQ 480p', quality: '480p', type: 'hls', provider: { id: 'flixhq', name: 'FlixHQ' } }
+    ]);
+    assert.equal(first[0].server, 'Icefy (MKV)');
+    assert.equal(first[0].provider.name, 'Icefy (MKV)');
+    assert.equal(first[0].type, 'mp4');
+    assert.equal(first[1].server, 'FlixHQ (480p)');
+
+    const second = formatAndNamespaceSources(first);
+    assert.equal(second[0].server, 'Icefy (MKV)');
+    assert.equal(second[0].provider.name, 'Icefy (MKV)');
+    assert.equal(second[1].server, 'FlixHQ (480p)');
+    assert.equal(second[1].provider.name, 'FlixHQ (480p)');
+});
+
+test('isCleanEnglishStream rejects dead ailok.pe, fzmovies.net, and ngcloud.app hosts', () => {
+    assert.equal(isCleanEnglishStream('https://cdn.ailok.pe/stream.m3u8', 'VidLink'), false);
+    assert.equal(isCleanEnglishStream('https://dl.fzmovies.net/movie.mp4', 'VidLink'), false);
+    assert.equal(isCleanEnglishStream('https://cdn2.ngcloud.app/index.m3u8', 'DCloud'), false);
+    assert.equal(isCleanEnglishStream('https://planetaryodyssey.xyz/master.m3u8', 'Meow Peak'), true);
+});
+
+test('knownThirdPartyProxies preserves encrypted ?url= token on stream.animeparadise.moe', async () => {
+    const { knownThirdPartyProxies } = await import('./thirdPartyProxies.js');
+    const url = 'https://stream.animeparadise.moe/m3u8?url=RQJO4M2jGqMQgTXmnRBbVvoAKiogsU7D';
+    const patterns = knownThirdPartyProxies['https://stream.animeparadise.moe'] || [];
+    assert.ok(patterns.length > 0);
+    const match = url.match(patterns[0]);
+    assert.equal(match?.[1], url);
+});
+

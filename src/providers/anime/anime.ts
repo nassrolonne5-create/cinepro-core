@@ -13,7 +13,7 @@ import {
     animeparadise,
     animesogo
 } from 'kaizoku-core';
-import { isCleanEnglishStream } from '../../utils/vidnestV2.js';
+import { isCleanEnglishStream, verifyPlayableStream } from '../../utils/vidnestV2.js';
 
 interface AnimeMeta {
     isAnime: boolean;
@@ -74,7 +74,7 @@ export class AnimeHubProvider extends BaseProvider {
         try {
             const tRes = await fetch(
                 `https://api.themoviedb.org/3/${media.type === 'movie' ? 'movie' : 'tv'}/${media.tmdbId}?api_key=${tmdbApiKey}`,
-                { signal: AbortSignal.timeout(2000) }
+                { signal: AbortSignal.timeout(3800) }
             );
             if (tRes.ok) {
                 const tmdbData = (await tRes.json()) as any;
@@ -107,7 +107,7 @@ export class AnimeHubProvider extends BaseProvider {
                         }`,
                         variables: { search: searchQuery, type: 'ANIME' }
                     }),
-                    signal: AbortSignal.timeout(2000)
+                    signal: AbortSignal.timeout(3500)
                 });
                 if (gqlRes.ok) {
                     gqlData = await gqlRes.json();
@@ -141,22 +141,25 @@ export class AnimeHubProvider extends BaseProvider {
         return meta;
     }
 
-    private formatAnimeResult(
+    private async formatAnimeResult(
         providerLabel: string,
         providerSlug: string,
         mode: 'sub' | 'dub',
         streamData: any,
         sourcesOut: Source[],
         subtitlesOut: Subtitle[]
-    ) {
+    ): Promise<void> {
         if (!streamData || !Array.isArray(streamData.sources) || streamData.sources.length === 0) return;
 
         const headers = streamData.headers || {};
         const modeLabel = mode === 'dub' ? 'English Dub' : 'Original Sub';
         const modeShort = mode === 'dub' ? 'Dub' : 'Sub';
 
-        for (const src of streamData.sources) {
-            if (!src?.url || !isCleanEnglishStream(src.url, providerLabel, src.quality)) continue;
+        await Promise.allSettled(streamData.sources.map(async (src: any) => {
+            if (!src?.url || !isCleanEnglishStream(src.url, providerLabel, src.quality)) return;
+            const playable = await verifyPlayableStream(src.url, headers, 3200);
+            if (!playable) return;
+
             const quality = src.quality && src.quality !== 'default' ? src.quality : '1080p';
             const proxiedUrl = Object.keys(headers).length > 0
                 ? this.createProxyUrl(src.url, headers)
@@ -179,7 +182,7 @@ export class AnimeHubProvider extends BaseProvider {
                     id: `${this.id}-${providerSlug}-${mode}-${quality.toLowerCase().replace(/[^a-z0-9]/g, '')}`
                 }
             });
-        }
+        }));
 
         if (Array.isArray(streamData.subtitles)) {
             for (const sub of streamData.subtitles) {
@@ -199,6 +202,7 @@ export class AnimeHubProvider extends BaseProvider {
         season: number,
         episode: number
     ): Promise<ProviderResult> {
+        const startedAt = Date.now();
         const meta = await this.detectAndMapAnime(media, season);
         if (!meta.isAnime) {
             return { sources: [], subtitles: [], diagnostics: [] };
@@ -220,25 +224,29 @@ export class AnimeHubProvider extends BaseProvider {
 
             // Engine A: 2DHive (Sub + Dub + Multi-Subtitles)
             tasks.push((async () => {
-                const info = await timeout(twodhive.fetchAnimeInfo(anilistId), 1800);
+                const info = await timeout(twodhive.fetchAnimeInfo(anilistId), 2400);
                 const epObj = info?.episodes?.find((e: any) => Number(e.number) === episode) || info?.episodes?.[episode - 1];
                 if (!epObj?.id) return;
 
-                const subPromise = timeout(twodhive.fetchSources(epObj.id, 'sub'), 1800);
-                const dubPromise = epObj.hasDub ? timeout(twodhive.fetchSources(epObj.id, 'dub'), 1800) : Promise.resolve(null);
+                const subPromise = timeout(twodhive.fetchSources(epObj.id, 'sub'), 2600);
+                const dubPromise = epObj.hasDub ? timeout(twodhive.fetchSources(epObj.id, 'dub'), 2600) : Promise.resolve(null);
                 const [subData, dubData] = await Promise.all([subPromise, dubPromise]);
-                this.formatAnimeResult('2DHive', '2dhive', 'sub', subData, sources, subtitles);
-                this.formatAnimeResult('2DHive', '2dhive', 'dub', dubData, sources, subtitles);
+                await Promise.allSettled([
+                    this.formatAnimeResult('2DHive', '2dhive', 'sub', subData, sources, subtitles),
+                    this.formatAnimeResult('2DHive', '2dhive', 'dub', dubData, sources, subtitles)
+                ]);
             })());
 
             // Engine B: MegaPlay (Direct AniList stream extraction)
             tasks.push((async () => {
                 const [subData, dubData] = await Promise.all([
-                    timeout(megaplay.fetchSources(anilistId, 'sub', episode, meta.malId), 1800),
-                    timeout(megaplay.fetchSources(anilistId, 'dub', episode, meta.malId), 1800)
+                    timeout(megaplay.fetchSources(anilistId, 'sub', episode, meta.malId), 2800),
+                    timeout(megaplay.fetchSources(anilistId, 'dub', episode, meta.malId), 2800)
                 ]);
-                this.formatAnimeResult('MegaPlay', 'megaplay', 'sub', subData, sources, subtitles);
-                this.formatAnimeResult('MegaPlay', 'megaplay', 'dub', dubData, sources, subtitles);
+                await Promise.allSettled([
+                    this.formatAnimeResult('MegaPlay', 'megaplay', 'sub', subData, sources, subtitles),
+                    this.formatAnimeResult('MegaPlay', 'megaplay', 'dub', dubData, sources, subtitles)
+                ]);
             })());
         }
 
@@ -253,27 +261,30 @@ export class AnimeHubProvider extends BaseProvider {
 
             for (const eng of searchEngines) {
                 tasks.push((async () => {
-                    const searchRes: any = await timeout(eng.mod.search(searchTitle), 1600);
+                    const searchRes: any = await timeout(eng.mod.search(searchTitle), 2400);
                     const results = searchRes?.results || searchRes?.data || [];
                     const first = results[0];
                     if (!first?.id) return;
 
-                    const info: any = await timeout(eng.mod.fetchAnimeInfo(first.id), 1600);
+                    const info: any = await timeout(eng.mod.fetchAnimeInfo(first.id), 2400);
                     const epObj = info?.episodes?.find((e: any) => Number(e.number) === episode) || info?.episodes?.[episode - 1];
                     if (!epObj?.id) return;
 
-                    const subPromise = timeout(eng.mod.fetchSources(epObj.id, 'sub'), 1800);
-                    const dubPromise = epObj.hasDub !== false ? timeout(eng.mod.fetchSources(epObj.id, 'dub'), 1800) : Promise.resolve(null);
+                    const subPromise = timeout(eng.mod.fetchSources(epObj.id, 'sub'), 2600);
+                    const dubPromise = epObj.hasDub !== false ? timeout(eng.mod.fetchSources(epObj.id, 'dub'), 2600) : Promise.resolve(null);
                     const [subData, dubData] = await Promise.all([subPromise, dubPromise]);
-                    this.formatAnimeResult(eng.name, eng.slug, 'sub', subData, sources, subtitles);
-                    this.formatAnimeResult(eng.name, eng.slug, 'dub', dubData, sources, subtitles);
+                    await Promise.allSettled([
+                        this.formatAnimeResult(eng.name, eng.slug, 'sub', subData, sources, subtitles),
+                        this.formatAnimeResult(eng.name, eng.slug, 'dub', dubData, sources, subtitles)
+                    ]);
                 })());
             }
         }
 
+        const remainingBudget = Math.max(2400, 5200 - (Date.now() - startedAt));
         await Promise.race([
             Promise.allSettled(tasks),
-            new Promise<void>((resolve) => setTimeout(resolve, 2800))
+            new Promise<void>((resolve) => setTimeout(resolve, remainingBudget))
         ]);
 
         return {

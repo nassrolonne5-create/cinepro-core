@@ -7,6 +7,8 @@ import type {
 import {
     getMediaSeasonEpisode,
     resolveVidlinkNative,
+    resolveCinejoyNative,
+    resolveHexaNative,
     resolveMeowTvNative,
     resolvePurstreamNative,
     resolveVidnestV2,
@@ -48,19 +50,33 @@ export class VidlinkProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 3200
             ),
+            resolveCinejoyNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4800
+            ),
+            resolveHexaNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4800
+            ),
             resolveMeowTvNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3800
+                4500
             ),
             resolvePurstreamNative(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3400
+                4200
             ),
             resolveVidnestV2(
                 media,
@@ -68,20 +84,19 @@ export class VidlinkProvider extends BaseProvider {
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Hexa Lamda', path: 'ophim' },
-                    { name: 'Hexa Prime', path: 'rpmvid' },
+                    { name: 'FlixHQ', path: 'flixhq' },
                     { name: 'Direct MKV', path: 'vidzee' }
                 ],
-                2800
+                4200
             ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2400
+                4200
             )
-        ], 4800);
+        ], 6000);
     }
 
     async healthCheck(): Promise<boolean> {

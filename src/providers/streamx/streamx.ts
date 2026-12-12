@@ -12,6 +12,8 @@ import {
     isCleanEnglishStream,
     verifyPlayableStream,
     resolveIcefyNative,
+    resolveMeowTvNative,
+    resolveRiveStreamClean,
     resolveVidnestV2,
     collectProviderTasks
 } from '../../utils/vidnestV2.js';
@@ -40,28 +42,33 @@ export class StreamXProvider extends BaseProvider {
         return this.getCombinedSources(media, false);
     }
 
-    private async getCombinedSources(media: ProviderMediaObject, isMovie: boolean): Promise<ProviderResult> {
+    private async getCombinedSources(media: ProviderMediaObject, _isMovie: boolean): Promise<ProviderResult> {
         getMediaSeasonEpisode(media);
 
-        const nativeTask = Date.now() < streamxDownUntil
-            ? Promise.resolve({ sources: [] as Source[], subtitles: [], diagnostics: [] })
-            : Promise.race([
-                isMovie ? this.scrapeMovie(media) : this.scrapeTV(media),
-                new Promise<ProviderResult>((resolve) =>
-                    setTimeout(() => resolve({ sources: [], subtitles: [], diagnostics: [] }), 2000)
-                )
-            ]).catch(() => {
-                streamxDownUntil = Date.now() + 2 * 60 * 1000;
-                return { sources: [] as Source[], subtitles: [], diagnostics: [] };
-            });
-
+        // streamx.me is currently a parked domain; resolve via verified fast shared engines directly
         const icefyTask = resolveIcefyNative(
             media,
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            4000
+            4800
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
+
+        const meowTask = resolveMeowTvNative(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            4800
+        ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
+
+        const riveTask = resolveRiveStreamClean(
+            media,
+            this.id,
+            this.name,
+            (u, h) => this.createProxyUrl(u, h),
+            4500
+        ).catch(() => [] as Source[]);
 
         const v2Task = resolveVidnestV2(
             media,
@@ -69,14 +76,13 @@ export class StreamXProvider extends BaseProvider {
             this.name,
             (u, h) => this.createProxyUrl(u, h),
             [
-                { name: 'StreamX Lamda', path: 'ophim' },
-                { name: 'StreamX Prime', path: 'rpmvid' },
-                { name: 'StreamX MKV', path: 'vidzee' }
+                { name: 'FlixHQ', path: 'flixhq' },
+                { name: 'Direct MKV', path: 'vidzee' }
             ],
-            3000
+            4500
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
-        return collectProviderTasks([nativeTask, icefyTask, v2Task], 4800);
+        return collectProviderTasks([icefyTask, meowTask, riveTask, v2Task], 6000);
     }
 
     async healthCheck(): Promise<boolean> {

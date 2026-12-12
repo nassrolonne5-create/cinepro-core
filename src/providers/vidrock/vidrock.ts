@@ -45,7 +45,7 @@ export class VidrockProvider extends BaseProvider {
             try {
                 const data: any = await Promise.race([
                     vidrock.fetchSources(media.tmdbId, media.type, season, episode),
-                    timeout(3200)
+                    timeout(5400)
                 ]);
                 const headers = data?.headers || {};
                 const seen = new Set<string>();
@@ -54,7 +54,7 @@ export class VidrockProvider extends BaseProvider {
                     if (!src?.url || seen.has(src.url) || !isCleanEnglishStream(src.url, src.server, src.quality)) return null;
                     seen.add(src.url);
                     const srcHeaders = src.headers || headers;
-                    const ok = await verifyPlayableStream(src.url, srcHeaders, 2800);
+                    const ok = await verifyPlayableStream(src.url, srcHeaders, 3200);
                     if (!ok) return null;
                     const srvName = src.server || 'Orion';
                     const srvId = `${this.id}-${srvName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
@@ -73,7 +73,7 @@ export class VidrockProvider extends BaseProvider {
                     } as Source;
                 });
 
-                return await collectVerifiedSources<Source>(checks, 2800);
+                return await collectVerifiedSources<Source>(checks, 3600);
             } catch {}
             return [] as Source[];
         })();
@@ -84,11 +84,10 @@ export class VidrockProvider extends BaseProvider {
             this.name,
             (u, h) => this.createProxyUrl(u, h),
             [
-                { name: 'Atlas Lamda', path: 'ophim' },
-                { name: 'Orion Prime', path: 'rpmvid' },
+                { name: 'FlixHQ', path: 'flixhq' },
                 { name: 'Astra MKV', path: 'vidzee' }
             ],
-            4000
+            4500
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const purTask = resolvePurstreamNative(
@@ -96,7 +95,7 @@ export class VidrockProvider extends BaseProvider {
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            4000
+            4500
         ).catch(() => [] as Source[]);
 
         const iceTask = resolveIcefyNative(
@@ -104,7 +103,7 @@ export class VidrockProvider extends BaseProvider {
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            4200
+            4800
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const cineTask = resolveCinejoyNative(
@@ -112,7 +111,7 @@ export class VidrockProvider extends BaseProvider {
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            4400
+            4800
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
         const meowTask = resolveMeowTvNative(
@@ -120,10 +119,10 @@ export class VidrockProvider extends BaseProvider {
             this.id,
             this.name,
             (u, h) => this.createProxyUrl(u, h),
-            4200
+            4800
         ).catch(() => ({ sources: [] as Source[], subtitles: [] }));
 
-        return collectProviderTasks([nativeTask, v2Task, purTask, iceTask, cineTask, meowTask], 4800);
+        return collectProviderTasks([nativeTask, v2Task, purTask, iceTask, cineTask, meowTask], 6800);
     }
 
     async healthCheck(): Promise<boolean> {

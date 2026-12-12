@@ -383,6 +383,8 @@ export function isCleanEnglishStream(url: string, server: string = '', quality: 
         u.includes('maplebrookdesignstudio.shop') ||
         u.includes('hlnom.com') ||
         u.includes('klnwm.com') ||
+        u.includes('ailok.pe') ||
+        u.includes('fzmovies.net') ||
         ((u.endsWith('.txt') || u.includes('.txt?')) && !isHlsTxt) ||
         s.includes('vanguard') ||
         s.includes('apogee') ||
@@ -492,16 +494,17 @@ export interface VidnestBackendSpec {
 // Verified HTTP 200/206 playable promox.vidnest.fun backends
 export const DEFAULT_VIDNEST_BACKENDS: VidnestBackendSpec[] = [
     { name: 'FlixHQ', path: 'flixhq' },
-    { name: 'Lamda HD', path: 'ophim' },
-    { name: 'Prime HD', path: 'rpmvid' },
     { name: 'Direct MKV', path: 'vidzee' }
 ];
 
-const HEALTHY_FALLBACK_PATHS = ['flixhq', 'ophim', 'rpmvid', 'vidzee'] as const;
+const HEALTHY_FALLBACK_PATHS = ['flixhq', 'vidzee'] as const;
 
 export function normalizeVidnestBackendPath(path: string, providerId: string): string {
-    // MoviesAPI, NextGenCloudFabric, OneHD, VidLink, HollyMovieHD, AllMovies, KlikXXI return 502/404/timeout on promox
+    // rpmvid, moviesapi, nextgencloudfabric, onehd, hollymoviehd, yflix return 502;
+    // ophim wraps blocked hakunaymatata/aoneroom (429); vidlink returns dead ailok.pe/hakunaymatata; allmovies is Hindi; rogflix is promo; klikxxi is non-English
     if (
+        path === 'rpmvid' ||
+        path === 'ophim' ||
         path === 'nextgencloudfabric' ||
         path === 'onehd' ||
         path === 'vidlink' ||
@@ -601,14 +604,14 @@ export async function resolveVidnestV2(
         seenPaths.add(mappedPath);
         normalizedBackends.push({ name: b.name, path: mappedPath });
     }
-    // Ensure flixhq (4K/1080p/720p packed HLS) and ophim (reliable on both Movies & TV) are always queried
+    // Ensure flixhq (4K/1080p/720p packed HLS on Movies & TV) and vidzee (Direct MKV on Movies) are queried
     if (!seenPaths.has('flixhq')) {
         seenPaths.add('flixhq');
         normalizedBackends.push({ name: 'FlixHQ', path: 'flixhq' });
     }
-    if (!seenPaths.has('ophim')) {
-        seenPaths.add('ophim');
-        normalizedBackends.push({ name: 'Lamda HD', path: 'ophim' });
+    if (media.type === 'movie' && !seenPaths.has('vidzee')) {
+        seenPaths.add('vidzee');
+        normalizedBackends.push({ name: 'Direct MKV', path: 'vidzee' });
     }
 
     const backendWork = Promise.allSettled(normalizedBackends.map(async (b) => {
@@ -1476,17 +1479,13 @@ const RIVE_V2_SECRETS = [
     'zG6pW1sVc3JnR8kB', 'xC9mT5hKf7QdM2yL', 'qJ3vB8nZy1WpF4gS', 'gR5kH7dLx9CtN6wV'
 ];
 
+// Verified live RiveStream v2 services (pruned dead/null/500/hanging riven, auris, horizon, riona, astron)
 const RIVE_V2_SERVICES = [
-    'astron',
-    'faye',
-    'riven',
     'kismet',
     'fortress',
+    'faye',
     'asiacloud',
-    'horizon',
-    'auris',
-    'citadel',
-    'riona'
+    'citadel'
 ] as const;
 
 export function generateRiveKeyV2(id?: string | number, nowMs: number = Date.now()): string {
@@ -1580,7 +1579,7 @@ export async function resolveRiveStreamClean(
                                         'Referer': 'https://www.rivestream.app/',
                                         'Accept': 'application/json'
                                     },
-                                    signal: AbortSignal.timeout(3800)
+                                    signal: AbortSignal.timeout(4500)
                                 });
                                 if (!res.ok) return;
                                 const json = (await res.json()) as any;
@@ -1588,7 +1587,7 @@ export async function resolveRiveStreamClean(
                                 if (!Array.isArray(sourcesArr) || sourcesArr.length === 0) return;
 
                                 await Promise.allSettled(
-                                    sourcesArr.slice(0, 6).map(async (src: any, idx: number) => {
+                                    sourcesArr.slice(0, 4).map(async (src: any, idx: number) => {
                                         const rawUrl = String(src?.url || '');
                                         if (!rawUrl) return;
                                         const rawQual = String(src?.quality || '1080p');
@@ -1740,7 +1739,7 @@ export async function resolveIcefyNative(
                 try {
                     const embedRes = await fetch(`${BASE}${embedPath}`, {
                         headers: { 'User-Agent': DEFAULT_UA, 'Referer': 'https://embed.icefy.top/' },
-                        signal: AbortSignal.timeout(3000)
+                        signal: AbortSignal.timeout(5200)
                     });
                     if (!embedRes.ok) return { items, subs };
                     const embedHtml = await embedRes.text();
@@ -1749,7 +1748,7 @@ export async function resolveIcefyNative(
 
                     const subUrl = embedHtml.match(/var\s+suburl\s*=\s*"([^"]+)"/)?.[1];
                     if (subUrl) {
-                        fetch(subUrl, { signal: AbortSignal.timeout(1800) })
+                        fetch(subUrl, { signal: AbortSignal.timeout(2200) })
                             .then((r) => (r.ok ? r.json() : null))
                             .then((arr: any) => {
                                 if (!Array.isArray(arr)) return;
@@ -1768,7 +1767,7 @@ export async function resolveIcefyNative(
                     if (!dataUrl) return { items, subs };
                     const dataRes = await fetch(`${BASE}${dataUrl}`, {
                         headers: { 'User-Agent': DEFAULT_UA, 'Referer': `${BASE}${embedPath}` },
-                        signal: AbortSignal.timeout(2600)
+                        signal: AbortSignal.timeout(4200)
                     });
                     if (!dataRes.ok) return { items, subs };
                     const encryptedText = (await dataRes.text()).trim();
@@ -1787,12 +1786,12 @@ export async function resolveIcefyNative(
 
                     if (!Array.isArray(serverList)) return { items, subs };
                     const targets = serverList
-                        .filter((s: any) => s?.url && /^(TOK|TIK|FIL|LUL|WIS|ARA)/i.test(String(s.name || '')))
+                        .filter((s: any) => s?.url && /^(TOK|TIK|LUL|WIS|FIL|ARA)/i.test(String(s.name || '')))
                         .sort((a: any, b: any) => {
-                            const score = (n: string) => (/^(TOK|TIK|LUL)/i.test(n) ? 0 : /^(FIL|WIS)/i.test(n) ? 1 : 2);
+                            const score = (n: string) => (/^(TOK|TIK|LUL)/i.test(n) ? 0 : /^(WIS|ARA)/i.test(n) ? 1 : 2);
                             return score(String(a.name)) - score(String(b.name));
                         })
-                        .slice(0, 12);
+                        .slice(0, 16);
 
                     const streamCheckHeaders = {
                         'User-Agent': DEFAULT_UA,
@@ -1892,17 +1891,10 @@ export async function resolveCinemaArmyNative(
                 const list: Array<{ name: string; url: string }> = [];
                 try {
                     const token = crypto.createHmac('sha256', CA_HMAC_SECRET).update(`${tmdbId}:${Math.floor(Date.now() / 60000)}`).digest('hex');
+                    // IPCloud (404) and DCloud (ngcloud.app 403/502) are dead; query verified Baker endpoint directly
                     const targets = isTv
-                        ? [
-                            { name: 'Baker', method: 'POST', endpoint: `/cookiebakers/tv/${tmdbId}/${season}/${episode}` },
-                            { name: 'IPCloud', method: 'GET', endpoint: `/ipcloud/tv/${tmdbId}/${season}/${episode}` },
-                            { name: 'DCloud', method: 'GET', endpoint: `/dcloud/tv/${tmdbId}/${season}/${episode}` }
-                        ]
-                        : [
-                            { name: 'Baker', method: 'POST', endpoint: `/cookiebakers/movie/${tmdbId}` },
-                            { name: 'IPCloud', method: 'GET', endpoint: `/ipcloud/movie/${tmdbId}` },
-                            { name: 'DCloud', method: 'GET', endpoint: `/dcloud/movie/${tmdbId}` }
-                        ];
+                        ? [{ name: 'Baker', method: 'POST', endpoint: `/cookiebakers/tv/${tmdbId}/${season}/${episode}` }]
+                        : [{ name: 'Baker', method: 'POST', endpoint: `/cookiebakers/movie/${tmdbId}` }];
                     const referer = isTv
                         ? `${CA_BASE_URL}/watch?id=${tmdbId}&type=tv&season=${season}&episode=${episode}`
                         : `${CA_BASE_URL}/watch?id=${tmdbId}&type=movie`;
@@ -2036,18 +2028,27 @@ export async function resolveMeowTvNative(
 
                 const serverTasks = serverIds.map(async (srv) => {
                     try {
-                        const tRes = await fetch(`${MT_BASE}/streams/ticket`, {
-                            method: 'POST',
-                            headers: MT_HEADERS,
-                            signal: AbortSignal.timeout(3500)
-                        });
-                        if (!tRes.ok) return;
-                        const tJson = (await tRes.json()) as any;
-                        if (!tJson?.ticket) return;
+                        let ticket = '';
+                        for (let attempt = 0; attempt < 2; attempt++) {
+                            try {
+                                const tRes = await fetch(`${MT_BASE}/streams/ticket`, {
+                                    method: 'POST',
+                                    headers: MT_HEADERS,
+                                    signal: AbortSignal.timeout(4800)
+                                });
+                                if (!tRes.ok) continue;
+                                const tJson = (await tRes.json()) as any;
+                                if (tJson?.ticket) {
+                                    ticket = String(tJson.ticket);
+                                    break;
+                                }
+                            } catch {}
+                        }
+                        if (!ticket) return;
 
                         const sRes = await fetch(`${MT_BASE}${streamPath}?s=${encodeURIComponent(srv)}`, {
-                            headers: { ...MT_HEADERS, 'x-stream-ticket': tJson.ticket },
-                            signal: AbortSignal.timeout(3800)
+                            headers: { ...MT_HEADERS, 'x-stream-ticket': ticket },
+                            signal: AbortSignal.timeout(5000)
                         });
                         if (!sRes.ok) return;
                         const encData = await sRes.json();
@@ -2056,7 +2057,7 @@ export async function resolveMeowTvNative(
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ data: encData }),
-                            signal: AbortSignal.timeout(3200)
+                            signal: AbortSignal.timeout(4200)
                         });
                         if (!decRes.ok) return;
                         const decJson = (await decRes.json()) as any;
@@ -2066,11 +2067,14 @@ export async function resolveMeowTvNative(
                         const srvLabel = srv === 'english' ? 'Meow English' : 'Meow Peak';
                         if (!isCleanEnglishStream(streamUrl, srvLabel)) return;
 
+                        // planetaryodyssey.xyz (Meow Peak) rejects requests without Origin/Referer: meowtv.ru with HTTP 403
                         const streamHeaders: Record<string, string> = {
                             'User-Agent': DEFAULT_UA,
+                            'Origin': 'https://meowtv.ru',
+                            'Referer': 'https://meowtv.ru/',
                             ...(candidate?.headers || {})
                         };
-                        const playable = await verifyPlayableStream(streamUrl, streamHeaders, 3400);
+                        const playable = await verifyPlayableStream(streamUrl, streamHeaders, 3800);
                         if (!playable) return;
 
                         const entry = {
@@ -2350,9 +2354,12 @@ export function prewarmSharedUpstreams(media: {
         imdbId: media.imdbId || ''
     } as any;
 
-    // Prewarm only the 3 fastest high-yield core upstreams so outbound sockets never saturate on cold bursts
-    for (const backend of ['flixhq', 'ophim'] as const) {
-        fetchVidnestBackendRaw(backend, segment, 5500).catch(() => {});
+    // Prewarm the fastest verified high-yield core upstreams so outbound sockets never saturate on cold bursts
+    fetchVidnestBackendRaw('flixhq', segment, 5500).catch(() => {});
+    if (media.type === 'movie') {
+        fetchVidnestBackendRaw('vidzee', segment, 5500).catch(() => {});
     }
     resolvePurstreamNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 6500).catch(() => {});
+    resolveMeowTvNative(mediaStub, 'prewarm', 'Prewarm', (u) => u, 6500).catch(() => {});
+    resolveCinemaArmyNative(mediaStub, 'prewarm', 'Prewarm', 6500).catch(() => {});
 }

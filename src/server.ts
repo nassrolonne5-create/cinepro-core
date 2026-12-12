@@ -4,8 +4,21 @@ process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 try { dns.setDefaultResultOrder('ipv4first'); } catch {}
 try { net.setDefaultAutoSelectFamily(false); } catch {}
 
-import { OMSSServer, OMSSError } from '@omss/framework';
+import { OMSSServer, OMSSError, BaseProvider } from '@omss/framework';
 import 'dotenv/config';
+
+// Guard @omss/framework BaseProvider.cleanThirdPartyProxy so encrypted non-HTTP ?url=<token> params
+// (e.g. stream.animeparadise.moe/m3u8?url=RQJO4M...) are never corrupted into invalid proxy targets.
+const origCleanThirdPartyProxy = (BaseProvider.prototype as any).cleanThirdPartyProxy;
+if (typeof origCleanThirdPartyProxy === 'function') {
+    (BaseProvider.prototype as any).cleanThirdPartyProxy = function (proxyUrl: string): string {
+        const cleaned = origCleanThirdPartyProxy.call(this, proxyUrl);
+        if (typeof cleaned === 'string' && /^https?:\/\/[^/\s]+\.[^/\s]+/i.test(cleaned)) {
+            return cleaned;
+        }
+        return proxyUrl;
+    };
+}
 
 // Sanitize environment variables since some platforms might inject them with inline comments
 for (const key of Object.keys(process.env)) {
@@ -165,6 +178,8 @@ async function main() {
                             url.includes('willowgrovelearning.store') ||
                             url.includes('maplebrookdesignstudio.shop') ||
                             url.includes('moon.zenoak.top/s/') ||
+                            url.includes('ailok.pe') ||
+                            url.includes('fzmovies.net') ||
                             ((url.endsWith('.txt') || url.includes('.txt?')) && !isHlsTxt)
                         ) return false;
 
@@ -227,19 +242,23 @@ async function main() {
                         const rawProvName = (typeof src.provider === 'string' ? src.provider : (src.provider?.name || src.provider?.id || 'Server')).trim();
                         const provBase = rawProvName.replace(/\s*\([^)]*\)$/, '').trim() || 'Server';
                         const rawServer = (src.server || '').trim();
+                        const escProv = provBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                        const alreadyNamespacedRe = new RegExp(`^${escProv}\\s*\\((.+)\\)$`, 'i');
+                        const spacePrefixedRe = new RegExp(`^${escProv}\\s+(.+)$`, 'i');
 
                         let formattedServer = rawServer;
                         if (!formattedServer || formattedServer.toLowerCase() === 'unknown') {
                             const subTag = rawProvName.includes('(') ? rawProvName.replace(/^.*\(([^)]+)\).*$/, '$1') : 'Stream';
                             formattedServer = `${provBase} (${subTag})`;
-                        } else if (
-                            formattedServer.toLowerCase().startsWith('direct') ||
-                            formattedServer.toLowerCase().startsWith('mirror') ||
-                            formattedServer.toLowerCase() === 'fast' ||
-                            formattedServer.toLowerCase() === 'prime'
-                        ) {
-                            formattedServer = `${provBase} (${formattedServer})`;
-                        } else if (!formattedServer.toLowerCase().includes(provBase.toLowerCase())) {
+                        } else if (alreadyNamespacedRe.test(formattedServer)) {
+                            formattedServer = formattedServer.replace(/\s+/g, ' ').trim();
+                        } else if (spacePrefixedRe.test(formattedServer)) {
+                            const suffix = formattedServer.replace(spacePrefixedRe, '$1').trim();
+                            const cleanSuffix = suffix.replace(/^\(([^)]+)\)$/, '$1').replace(/^\(([^)]+)\)\s+/, '$1 ').trim();
+                            formattedServer = `${provBase} (${cleanSuffix || 'Stream'})`;
+                        } else if (formattedServer.toLowerCase() === provBase.toLowerCase()) {
+                            formattedServer = `${provBase} (Stream)`;
+                        } else {
                             formattedServer = `${provBase} (${formattedServer})`;
                         }
 
@@ -372,7 +391,14 @@ async function main() {
                                 url.includes('streamflixserver.site') ||
                                 url.includes('dragonballzfans.xyz') ||
                                 url.includes('1x2.space') ||
-                                url.includes('bandarked.cyou')
+                                url.includes('bandarked.cyou') ||
+                                url.includes('planetaryodyssey.xyz') ||
+                                url.includes('cdnvideo11.shop') ||
+                                url.includes('framextv.tech') ||
+                                url.includes('redipad.shop') ||
+                                url.includes('cflul.jne10.workers.dev') ||
+                                url.includes('lightspeed.st') ||
+                                url.includes('bright67.online')
                             ) {
                                 score += 120;
                             }

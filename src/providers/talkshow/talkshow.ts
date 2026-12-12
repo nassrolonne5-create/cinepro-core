@@ -12,9 +12,12 @@ import {
     verifyPlayableStream,
     resolveVidnestV2,
     resolveCinemaArmyNative,
+    resolveMeowTvNative,
     resolveRiveStreamClean,
     collectProviderTasks
 } from '../../utils/vidnestV2.js';
+
+let watchseriesDownUntil = 0;
 
 const TALK_SHOW_MAP: Record<string, { slug: string; title: string }> = {
     '1220': { slug: 'the-graham-norton-show', title: 'The Graham Norton Show' },
@@ -60,14 +63,14 @@ export class TalkShowProvider extends BaseProvider {
         const sources: Source[] = [];
         const subtitles: Subtitle[] = [];
 
-        // 1. Native WatchSeries TalkShow scraper when matching talk show ID
-        if (media.type === 'tv' && showInfo) {
+        // 1. Native WatchSeries TalkShow scraper when matching talk show ID (skipped when domain returns error page)
+        if (media.type === 'tv' && showInfo && Date.now() >= watchseriesDownUntil) {
             try {
                 const searchUrl = `${this.BASE_URL}/tv-series/${showInfo.slug}-season-${season}-episode-${episode}`;
                 const searchRes = await fetch(searchUrl, {
                     headers: this.HEADERS,
                     redirect: 'follow',
-                    signal: AbortSignal.timeout(4000)
+                    signal: AbortSignal.timeout(2500)
                 });
 
                 let showPageHtml = '';
@@ -75,13 +78,15 @@ export class TalkShowProvider extends BaseProvider {
 
                 if (searchRes.ok) {
                     const html = await searchRes.text();
-                    if (html.includes('data-episode-id') || html.includes('data-link-id')) {
+                    if (html.includes('Page cannot be displayed')) {
+                        watchseriesDownUntil = Date.now() + 10 * 60 * 1000;
+                    } else if (html.includes('data-episode-id') || html.includes('data-link-id')) {
                         showPageHtml = html;
                         showPageUrl = searchRes.url;
                     }
                 }
 
-                if (!showPageHtml) {
+                if (!showPageHtml && Date.now() >= watchseriesDownUntil) {
                     const q = encodeURIComponent(showInfo.title);
                     const sRes = await fetch(`${this.BASE_URL}/search/${q}`, {
                         headers: this.HEADERS,
@@ -224,7 +229,7 @@ export class TalkShowProvider extends BaseProvider {
             return { sources, subtitles, diagnostics: [] };
         }
 
-        // 2. Universal TV & Movie fallback via VidNest v2 + CinemaArmy + RiveStream
+        // 2. Universal TV & Movie fallback via VidNest v2 + CinemaArmy + MeowTV + RiveStream
         return collectProviderTasks([
             resolveVidnestV2(
                 media,
@@ -232,21 +237,27 @@ export class TalkShowProvider extends BaseProvider {
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'LateNight Lamda', path: 'ophim' },
-                    { name: 'Broadcast Prime', path: 'rpmvid' },
+                    { name: 'FlixHQ', path: 'flixhq' },
                     { name: 'Direct MKV', path: 'vidzee' }
                 ],
-                3000
+                4200
             ),
-            resolveCinemaArmyNative(media, this.id, this.name, 3600),
+            resolveCinemaArmyNative(media, this.id, this.name, 4200),
+            resolveMeowTvNative(
+                media,
+                this.id,
+                this.name,
+                (u, h) => this.createProxyUrl(u, h),
+                4500
+            ),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                2400
+                4200
             )
-        ], 4800);
+        ], 6000);
     }
 
     async healthCheck(): Promise<boolean> {

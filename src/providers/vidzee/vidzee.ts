@@ -44,7 +44,7 @@ export class VidzeeProvider extends BaseProvider {
             try {
                 const data: any = await Promise.race([
                     vidzee.fetchSources(media.tmdbId, media.type, season, episode),
-                    timeout(2800)
+                    timeout(5400)
                 ]);
                 const headers = data?.headers || {};
                 const checks = (data?.sources || []).map(async (src: any) => {
@@ -59,7 +59,7 @@ export class VidzeeProvider extends BaseProvider {
                         return null;
                     }
                     const srcHeaders = src.headers || headers;
-                    const ok = await verifyPlayableStream(src.url, srcHeaders, 2800);
+                    const ok = await verifyPlayableStream(src.url, srcHeaders, 3200);
                     if (!ok) return null;
 
                     const url = unwrapAndBuildProxyUrl(
@@ -79,7 +79,7 @@ export class VidzeeProvider extends BaseProvider {
                         }
                     } as Source;
                 });
-                return await collectVerifiedSources<Source>(checks, 3200);
+                return await collectVerifiedSources<Source>(checks, 3600);
             } catch {}
             return [] as Source[];
         })();
@@ -92,20 +92,19 @@ export class VidzeeProvider extends BaseProvider {
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
                 [
-                    { name: 'Direct MKV', path: 'vidzee' },
-                    { name: 'Zee Lamda', path: 'ophim' },
-                    { name: 'Zee Prime', path: 'rpmvid' }
+                    { name: 'FlixHQ', path: 'flixhq' },
+                    { name: 'Direct MKV', path: 'vidzee' }
                 ],
-                4000
+                4500
             ),
-            resolveCinemaArmyNative(media, this.id, this.name, 4000),
+            resolveCinemaArmyNative(media, this.id, this.name, 4500),
             resolveRiveStreamClean(
                 media,
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                3600
+                4500
             )
-        ], 4800);
+        ], 6800);
     }
 }
