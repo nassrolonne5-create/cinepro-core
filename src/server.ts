@@ -41,6 +41,18 @@ import { knownThirdPartyProxies } from './thirdPartyProxies.js';
 import { streamPatterns } from './streamPatterns.js';
 import { configure as configureKaizoku } from 'kaizoku-core';
 import { setupThreePillarArchitecture, subscribeToStreams } from './threePillars.js';
+import {
+    looksLikeManifestUrl,
+    sanitizeUpstreamHeaders as normalizeProxyHeaders,
+    resolveManifestUrl,
+    rewriteHlsManifest,
+    build403HeaderFallbacks,
+    decodeFlexibleProxyQuery,
+    ProxyHealthTracker
+} from './utils/proxyHardening.js';
+import { invalidatePlayableCache } from './utils/vidnestV2.js';
+
+const proxyHealth = new ProxyHealthTracker();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,11 +75,11 @@ async function main() {
         port: 3000,
         publicUrl: process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL,
         
-        // Cache (memory for dev, Redis for prod)
+        // Cache (memory for dev, Redis for prod) — 3 min source TTL prevents serving expired upstream tokens
         cache: {
             type: (getEnv('CACHE_TYPE') as 'memory' | 'redis') ?? 'memory',
             ttl: {
-                sources: 60 * 10, // 10 minutes
+                sources: 60 * 3, // 3 minutes
                 subtitles: 60 * 60 * 24
             },
             redis: {
@@ -449,10 +461,20 @@ async function main() {
                                 score += 5;
                             }
 
+                            // Live proxy health penalty: demote hosts currently failing in playback
+                            score += proxyHealth.getHostScorePenalty(s.url);
+
                             return score;
                         };
                         return getScore(b) - getScore(a);
                     });
+
+                    // Filter out exact URLs recently quarantined by live proxy 401/403/404/410 failures
+                    // while preserving at least the original list if all entries were quarantined
+                    const unquarantined = data.sources.filter((s: any) => !proxyHealth.isUrlQuarantined(s.url));
+                    if (unquarantined.length > 0) {
+                        data.sources = unquarantined;
+                    }
                     
                     return JSON.stringify(data);
                 }
@@ -566,23 +588,29 @@ async function main() {
         const isDisguisedNonMediaMime = (mime: string): boolean =>
             /^(image\/|application\/pdf|text\/css|application\/octet-stream)/i.test(mime);
 
-        const sanitizeUpstreamHeaders = (rawHeaders?: Record<string, any>): Record<string, string> => {
-            const clean: Record<string, string> = {};
-            if (rawHeaders && typeof rawHeaders === 'object') {
-                for (const [k, v] of Object.entries(rawHeaders)) {
-                    if (v === undefined || v === null) continue;
-                    const keyLow = k.toLowerCase();
-                    if (keyLow === 'host' || keyLow === 'content-length' || keyLow === 'connection' || keyLow === 'accept-encoding') {
-                        continue;
-                    }
-                    const val = String(v).trim();
-                    if (val) clean[k] = val;
-                }
-            }
-            if (!clean['User-Agent'] && !clean['user-agent']) {
-                clean['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
-            }
-            return clean;
+        const sanitizeUpstreamHeaders = (rawHeaders?: Record<string, any>, stripRange: boolean = false): Record<string, string> =>
+            normalizeProxyHeaders(rawHeaders, { stripRange });
+
+        const origShouldStream = typeof proxyService.shouldStream === 'function'
+            ? proxyService.shouldStream.bind(proxyService)
+            : () => false;
+
+        // Never route HLS/DASH manifests into raw streaming mode (manifests must always be rewritten)
+        proxyService.shouldStream = function (url: string): boolean {
+            if (looksLikeManifestUrl(url)) return false;
+            return origShouldStream(url);
+        };
+
+        // RFC 3986 safe URL resolution (fixes broken lastIndexOf('/') when base URL has slashes in query params)
+        proxyService.resolveUrl = function (baseUrl: string, targetUrl: string): string {
+            return resolveManifestUrl(baseUrl, targetUrl);
+        };
+
+        // Rewrites all HLS lines (including extensionless chunk IDs) and strips Range from child proxy URLs
+        proxyService.rewriteManifest = function (content: string, baseUrl: string, headers?: Record<string, any>): string {
+            return rewriteHlsManifest(content, baseUrl, headers, (resolvedUrl, childHeaders) =>
+                this.createProxyUrl(resolvedUrl, childHeaders)
+            );
         };
 
         const isTransientFetchError = (err: any): boolean => {
@@ -640,12 +668,73 @@ async function main() {
             throw new OMSSError('INTERNAL_ERROR', `Upstream proxy connection failed (${reason})`, 502, { url });
         };
 
+        const fetchWithHeaderRecovery = async (
+            targetUrl: string,
+            reqHeaders: Record<string, string>,
+            rangeHeader?: string
+        ): Promise<{ response: Response; effectiveHeaders: Record<string, string>; droppedRangeFor416: boolean }> => {
+            let effectiveHeaders = { ...reqHeaders };
+            let droppedRangeFor416 = false;
+            const withRange = (h: Record<string, string>) => (rangeHeader ? { ...h, Range: rangeHeader } : h);
+
+            let response = await proxyService.fetchWithTimeout(targetUrl, {
+                method: 'GET',
+                headers: withRange(effectiveHeaders)
+            });
+
+            // Some HLS CDNs (e.g. zestcdn.click) reject Range probes on segments with 416; retry plain GET
+            if (response.status === 416 && rangeHeader) {
+                droppedRangeFor416 = true;
+                try { await response.body?.cancel(); } catch {}
+                const noRange = sanitizeUpstreamHeaders(effectiveHeaders, true);
+                response = await proxyService.fetchWithTimeout(targetUrl, {
+                    method: 'GET',
+                    headers: noRange
+                });
+            }
+
+            // Brief backoff retry on HTTP 429 rate-limit
+            if (response.status === 429) {
+                try { await response.body?.cancel(); } catch {}
+                await new Promise((r) => setTimeout(r, 350));
+                response = await proxyService.fetchWithTimeout(targetUrl, {
+                    method: 'GET',
+                    headers: droppedRangeFor416 ? sanitizeUpstreamHeaders(effectiveHeaders, true) : withRange(effectiveHeaders)
+                });
+            }
+
+            // Automatic 401/403 header recovery (cross-origin referer strip & same-origin pairing)
+            if (response.status === 401 || response.status === 403) {
+                const fallbacks = build403HeaderFallbacks(targetUrl, effectiveHeaders);
+                for (const fbHeaders of fallbacks) {
+                    try { await response.body?.cancel(); } catch {}
+                    const retryRes = await proxyService.fetchWithTimeout(targetUrl, {
+                        method: 'GET',
+                        headers: droppedRangeFor416 ? sanitizeUpstreamHeaders(fbHeaders, true) : withRange(fbHeaders)
+                    });
+                    response = retryRes;
+                    if (retryRes.ok || retryRes.status === 206) {
+                        effectiveHeaders = fbHeaders;
+                        break;
+                    }
+                    if (retryRes.status !== 401 && retryRes.status !== 403) {
+                        break;
+                    }
+                }
+            }
+
+            return { response, effectiveHeaders, droppedRangeFor416 };
+        };
+
         proxyService.handleBufferedRequest = async function (proxyData: any) {
             validateProxyTargetUrl(proxyData.url);
-            const rangeHeader = proxyData.headers?.range ?? proxyData.headers?.Range;
-            const baseReqHeaders = sanitizeUpstreamHeaders(proxyData.headers);
+            const isLikelyManifest = looksLikeManifestUrl(proxyData.url);
+            // Never forward Range to HLS/DASH manifests (avoids truncated playlists / 416 errors)
+            const rangeHeader = isLikelyManifest ? undefined : (proxyData.headers?.range ?? proxyData.headers?.Range);
+            const baseReqHeaders = sanitizeUpstreamHeaders(proxyData.headers, true);
 
             let response!: Response;
+            let effectiveHeaders = baseReqHeaders;
             let responseData!: Buffer;
             let droppedRangeFor416 = false;
             let lastReadErr: any;
@@ -654,23 +743,10 @@ async function main() {
                 if (attempt > 0) {
                     await new Promise((r) => setTimeout(r, 120 * attempt));
                 }
-                droppedRangeFor416 = false;
-                response = await this.fetchWithTimeout(proxyData.url, {
-                    method: 'GET',
-                    headers: rangeHeader ? { ...baseReqHeaders, Range: rangeHeader } : baseReqHeaders
-                });
-
-                // Some HLS CDNs (e.g. zestcdn.click) reject Range probes on segments with 416; retry plain GET
-                if (response.status === 416 && rangeHeader) {
-                    droppedRangeFor416 = true;
-                    const noRangeHeaders = { ...baseReqHeaders };
-                    delete noRangeHeaders.range;
-                    delete noRangeHeaders.Range;
-                    response = await this.fetchWithTimeout(proxyData.url, {
-                        method: 'GET',
-                        headers: noRangeHeaders
-                    });
-                }
+                const fetched = await fetchWithHeaderRecovery(proxyData.url, baseReqHeaders, rangeHeader);
+                response = fetched.response;
+                effectiveHeaders = fetched.effectiveHeaders;
+                droppedRangeFor416 = fetched.droppedRangeFor416;
 
                 if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt < 2) {
                     try { await response.body?.cancel(); } catch {}
@@ -678,6 +754,8 @@ async function main() {
                 }
 
                 if (response.status >= 400) {
+                    proxyHealth.recordFailure(proxyData.url, response.status);
+                    invalidatePlayableCache(proxyData.url);
                     throw new OMSSError('INTERNAL_ERROR', `Upstream returned ${response.status}`, response.status, { url: proxyData.url });
                 }
 
@@ -688,12 +766,14 @@ async function main() {
                 } catch (err: any) {
                     lastReadErr = err;
                     if (!isTransientFetchError(err)) {
+                        proxyHealth.recordFailure(proxyData.url, 502);
                         throw new OMSSError('INTERNAL_ERROR', `Upstream body read failed: ${err?.message || 'Error'}`, 502, { url: proxyData.url });
                     }
                 }
             }
 
             if (lastReadErr) {
+                proxyHealth.recordFailure(proxyData.url, 502);
                 throw new OMSSError('INTERNAL_ERROR', `Upstream body read failed: ${lastReadErr?.message || 'Error'}`, 502, { url: proxyData.url });
             }
 
@@ -716,9 +796,13 @@ async function main() {
                     manifestContent.includes('Link expired') ||
                     manifestContent.includes('Invalid link')
                 ) {
+                    proxyHealth.recordFailure(proxyData.url, 404);
+                    invalidatePlayableCache(proxyData.url);
                     throw new OMSSError('INTERNAL_ERROR', 'Upstream link expired or invalid token', 404, { url: proxyData.url });
                 }
-                const rewrittenContent = this.rewriteManifest(manifestContent, proxyData.url, proxyData.headers);
+                // Use post-redirect final URL as base so redirected playlists resolve relative segments accurately
+                const effectiveBaseUrl = response.url || proxyData.url;
+                const rewrittenContent = this.rewriteManifest(manifestContent, effectiveBaseUrl, effectiveHeaders);
                 responseData = Buffer.from(rewrittenContent, 'utf-8');
                 outContentType = manifestContent.includes('<MPD')
                     ? 'application/dash+xml'
@@ -726,6 +810,8 @@ async function main() {
             } else {
                 const inspected = detectAndUnwrapMediaBuffer(responseData);
                 if (inspected.isDummyPng) {
+                    proxyHealth.recordFailure(proxyData.url, 404);
+                    invalidatePlayableCache(proxyData.url);
                     throw new OMSSError('INTERNAL_ERROR', 'Upstream returned dummy PNG placeholder', 404, { url: proxyData.url });
                 }
                 responseData = inspected.data;
@@ -739,11 +825,16 @@ async function main() {
                 }
             }
 
+            proxyHealth.recordSuccess(proxyData.url);
+
             let outStatus = response.status;
             const headersOut: Record<string, string> = {
                 'Content-Disposition': 'inline',
                 'Accept-Ranges': 'bytes',
-                'Cache-Control': response.headers.get('cache-control') ?? 'public, max-age=7200',
+                // Never cache short-lived token playlists in browser/CDN caches; cache immutable binary segments safely
+                'Cache-Control': isPlaylist
+                    ? 'no-store, no-cache, must-revalidate'
+                    : (response.headers.get('cache-control') ?? 'public, max-age=3600'),
                 'Content-Length': String(responseData.length)
             };
             const contentRange = response.headers.get('content-range');
@@ -775,26 +866,14 @@ async function main() {
         proxyService.handleStreamingRequest = async function (proxyData: any) {
             validateProxyTargetUrl(proxyData.url);
             const rangeHeader = proxyData.headers?.range ?? proxyData.headers?.Range;
-            const cleanHeaders = sanitizeUpstreamHeaders(proxyData.headers);
+            const baseHeaders = sanitizeUpstreamHeaders(proxyData.headers, true);
             let response!: Response;
             for (let attempt = 0; attempt < 3; attempt++) {
                 if (attempt > 0) {
                     await new Promise((r) => setTimeout(r, 120 * attempt));
                 }
-                response = await this.fetchWithTimeout(proxyData.url, {
-                    method: 'GET',
-                    headers: rangeHeader ? { ...cleanHeaders, Range: rangeHeader } : cleanHeaders
-                });
-
-                if (response.status === 416 && rangeHeader) {
-                    const noRangeHeaders = { ...cleanHeaders };
-                    delete noRangeHeaders.range;
-                    delete noRangeHeaders.Range;
-                    response = await this.fetchWithTimeout(proxyData.url, {
-                        method: 'GET',
-                        headers: noRangeHeaders
-                    });
-                }
+                const fetched = await fetchWithHeaderRecovery(proxyData.url, baseHeaders, rangeHeader);
+                response = fetched.response;
 
                 if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt < 2) {
                     try { await response.body?.cancel(); } catch {}
@@ -804,11 +883,16 @@ async function main() {
             }
 
             if (response.status >= 400) {
+                proxyHealth.recordFailure(proxyData.url, response.status);
+                invalidatePlayableCache(proxyData.url);
                 throw new OMSSError('INTERNAL_ERROR', `Upstream returned ${response.status}`, response.status, { url: proxyData.url });
             }
             if (!response.body) {
+                proxyHealth.recordFailure(proxyData.url, 502);
                 throw new OMSSError('INTERNAL_ERROR', 'Upstream returned empty body for streaming request', 502, { url: proxyData.url });
             }
+
+            proxyHealth.recordSuccess(proxyData.url);
 
             const nodeStream = Readable.fromWeb(response.body as any);
             let contentType = (response.headers.get('content-type') ?? '').split(';')[0].trim() || this.getMimeType(proxyData.url);
@@ -819,7 +903,7 @@ async function main() {
 
             const headersOut: Record<string, string> = {
                 'Content-Disposition': 'inline; filename="stream"',
-                'Cache-Control': response.headers.get('cache-control') ?? 'public, max-age=7200',
+                'Cache-Control': response.headers.get('cache-control') ?? 'public, max-age=3600',
                 'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length, Content-Range, Last-Modified, ETag'
             };
             const acceptRanges = response.headers.get('accept-ranges') ?? response.headers.get('accept-range');
@@ -842,12 +926,59 @@ async function main() {
         };
     }
 
-    app.get('/v1/proxy/video.mp4', async (request: any, reply: any) => {
+    // Wrap proxyController.proxy to accept double-encoded ?data= and direct ?url= params cleanly
+    const proxyController = (server as any).proxyController;
+    if (proxyController && typeof proxyController.proxy === 'function') {
+        const origProxyHandler = proxyController.proxy.bind(proxyController);
+        proxyController.proxy = async function (request: any, reply: any) {
+            const decoded = decodeFlexibleProxyQuery(request.query as any);
+            if (decoded) {
+                request.query = {
+                    ...(request.query || {}),
+                    data: encodeURIComponent(JSON.stringify(decoded))
+                };
+            }
+            return origProxyHandler(request, reply);
+        };
+    }
+
+    const handleProxyVideoRoute = async (request: any, reply: any) => {
+        if (request.method === 'HEAD') {
+            const decoded = decodeFlexibleProxyQuery(request.query as any);
+            if (!decoded?.url) {
+                return reply.code(400).send();
+            }
+            try {
+                const headers = normalizeProxyHeaders(decoded.headers, { stripRange: true });
+                const headRes = proxyService?.fetchWithTimeout
+                    ? await proxyService.fetchWithTimeout(decoded.url, { method: 'HEAD', headers }, 8000)
+                    : null;
+                const ct = headRes?.headers.get('content-type') || (looksLikeManifestUrl(decoded.url) ? 'application/vnd.apple.mpegurl' : 'video/mp4');
+                const cl = headRes?.headers.get('content-length');
+                reply.code(headRes && headRes.status < 400 ? headRes.status : 200);
+                reply.header('Content-Type', ct);
+                reply.header('Accept-Ranges', 'bytes');
+                reply.header('Content-Disposition', 'inline');
+                if (cl) reply.header('Content-Length', cl);
+                return reply.send();
+            } catch (err: any) {
+                if (err instanceof OMSSError && (err.statusCode === 400 || err.statusCode === 403)) {
+                    return reply.code(err.statusCode).send();
+                }
+                return reply.code(200).header('Accept-Ranges', 'bytes').send();
+            }
+        }
         if ((server as any).proxyController?.proxy) {
             return (server as any).proxyController.proxy(request, reply);
         }
         const query = new URLSearchParams(request.query as any).toString();
         return reply.redirect(`/v1/proxy?${query}`);
+    };
+
+    app.route({
+        method: ['GET', 'HEAD'],
+        url: '/v1/proxy/video.mp4',
+        handler: handleProxyVideoRoute
     });
 
     // Real-Time Server-Sent Events (SSE) Progressive Streaming for Movies

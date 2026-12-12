@@ -144,3 +144,96 @@ test('knownThirdPartyProxies preserves encrypted ?url= token on stream.animepara
     assert.equal(match?.[1], url);
 });
 
+test('rewriteHlsManifest strips Range, pairs Origin/Referer, resolves query-with-slash base URLs, and rewrites extensionless segments', async () => {
+    const { rewriteHlsManifest, resolveManifestUrl } = await import('./utils/proxyHardening.js');
+
+    // RFC 3986 resolution even when base URL query contains slashes
+    assert.equal(
+        resolveManifestUrl('https://edge42.cdn.net/hls/abc/master.m3u8?ref=https://foo.com/bar/baz', 'chunk_001?tok=xyz'),
+        'https://edge42.cdn.net/hls/abc/chunk_001?tok=xyz'
+    );
+
+    const manifest = [
+        '#EXTM3U',
+        '#EXT-X-VERSION:6',
+        '#EXT-X-KEY:METHOD=AES-128,URI="enc.key?id=1"',
+        '#EXTINF:6.0,',
+        'chunk_001',
+        '#EXTINF:6.0,',
+        'seg002?token=abc'
+    ].join('\n');
+
+    const captured: Array<{ url: string; headers: Record<string, string> }> = [];
+    const rewritten = rewriteHlsManifest(
+        manifest,
+        'https://edge42.cdn.net/hls/abc/index.m3u8?sig=999',
+        { Referer: 'https://meowtv.ru/', Range: 'bytes=0-4095', range: 'bytes=0-4095' },
+        (u, h) => {
+            captured.push({ url: u, headers: h });
+            return `/v1/proxy?data=${encodeURIComponent(JSON.stringify({ url: u, headers: h }))}`;
+        }
+    );
+
+    assert.equal(captured.length, 3);
+    assert.equal(captured[0].url, 'https://edge42.cdn.net/hls/abc/enc.key?id=1');
+    assert.equal(captured[1].url, 'https://edge42.cdn.net/hls/abc/chunk_001');
+    assert.equal(captured[2].url, 'https://edge42.cdn.net/hls/abc/seg002?token=abc');
+    for (const item of captured) {
+        assert.equal(item.headers.Range, undefined);
+        assert.equal(item.headers.range, undefined);
+        assert.equal(item.headers.Origin, 'https://meowtv.ru');
+        assert.equal(item.headers.Referer, 'https://meowtv.ru/');
+    }
+    assert.ok(!rewritten.includes('bytes=0-4095'));
+});
+
+test('build403HeaderFallbacks strips foreign Referer/Origin first and then tries same-origin pairing', async () => {
+    const { build403HeaderFallbacks } = await import('./utils/proxyHardening.js');
+    const fallbacks = build403HeaderFallbacks('https://seg-cdn.example.net/v/1.ts', {
+        'User-Agent': 'UA',
+        Origin: 'https://player.other.site',
+        Referer: 'https://player.other.site/'
+    });
+    assert.equal(fallbacks.length, 2);
+    assert.equal(fallbacks[0].Origin, undefined);
+    assert.equal(fallbacks[0].Referer, undefined);
+    assert.equal(fallbacks[1].Origin, 'https://seg-cdn.example.net');
+    assert.equal(fallbacks[1].Referer, 'https://seg-cdn.example.net/');
+});
+
+test('decodeFlexibleProxyQuery handles standard, double-encoded ?data=, and direct ?url= params', async () => {
+    const { decodeFlexibleProxyQuery } = await import('./utils/proxyHardening.js');
+    const payload = JSON.stringify({ url: 'https://cdn.example.com/a.m3u8', headers: { Referer: 'https://ref.example/' } });
+    const doubleEncoded = encodeURIComponent(encodeURIComponent(payload));
+
+    const resDouble = decodeFlexibleProxyQuery({ data: doubleEncoded });
+    assert.equal(resDouble?.url, 'https://cdn.example.com/a.m3u8');
+    assert.equal(resDouble?.headers.Referer, 'https://ref.example/');
+
+    const resDirect = decodeFlexibleProxyQuery({ url: 'https://cdn.example.com/b.m3u8', referer: 'https://meowtv.ru/' });
+    assert.equal(resDirect?.url, 'https://cdn.example.com/b.m3u8');
+    assert.equal(resDirect?.headers.Referer, 'https://meowtv.ru/');
+});
+
+test('ProxyHealthTracker quarantines terminal failures and penalizes failing hosts until recovered', async () => {
+    const { ProxyHealthTracker } = await import('./utils/proxyHardening.js');
+    const tracker = new ProxyHealthTracker(60_000, 30_000);
+    const t0 = 1_000_000;
+    const urlA = 'https://flaky.cdn.test/a.m3u8';
+    const urlB = 'https://flaky.cdn.test/b.m3u8';
+    const proxiedA = `http://localhost:3000/v1/proxy/video.mp4?data=${encodeURIComponent(JSON.stringify({ url: urlA }))}`;
+
+    tracker.recordFailure(proxiedA, 403, t0);
+    assert.equal(tracker.isUrlQuarantined(proxiedA, t0 + 1000), true);
+    assert.equal(tracker.isUrlQuarantined(proxiedA, t0 + 31_000), false);
+
+    tracker.recordFailure(urlB, 404, t0 + 2000);
+    assert.equal(tracker.getHostScorePenalty(proxiedA, t0 + 3000), -220);
+
+    // Recovery after successes reduces penalty
+    tracker.recordSuccess(urlA, t0 + 4000);
+    tracker.recordSuccess(urlB, t0 + 4100);
+    tracker.recordSuccess(urlB, t0 + 4200);
+    assert.equal(tracker.getHostScorePenalty(proxiedA, t0 + 5000), 0);
+});
+

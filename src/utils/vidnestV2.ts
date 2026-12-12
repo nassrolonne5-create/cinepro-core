@@ -13,9 +13,18 @@ try {
     configure({ tmdbApiKey });
 } catch {}
 
-const PLAYABLE_CACHE_TTL_MS = 3 * 60 * 1000;
+const PLAYABLE_CACHE_TTL_MS = 2 * 60 * 1000;
 const playableCache = new Map<string, { ok: boolean; expiresAt: number }>();
 const playableInFlight = new Map<string, Promise<boolean>>();
+
+/**
+ * Evicts an upstream URL from the playability cache when the live proxy observes
+ * an expired token or terminal HTTP failure (401/403/404/410).
+ */
+export function invalidatePlayableCache(url: string): void {
+    if (!url) return;
+    playableCache.delete(url);
+}
 
 function hasVideoWrapperSignature(buf: Buffer): boolean {
     if (buf.length < 4) return false;
@@ -237,7 +246,7 @@ const VIDNEST_HEADERS = {
     'Referer': 'https://vidnest.fun/'
 };
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 150 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 60 * 1000;
 const upstreamCache = new Map<string, { data: any; expiresAt: number }>();
 const negativeCache = new Map<string, number>();
