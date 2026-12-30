@@ -1,0 +1,31 @@
+{
+    "name": "cinepro-core",
+    "version": "1.0.0",
+    "type": "module",
+    "scripts": {
+        "dev": "UV_THREADPOOL_SIZE=16 tsx watch src/server.ts",
+        "postinstall": "node postinstall.js",
+        "build": "tsc",
+        "start": "UV_THREADPOOL_SIZE=16 node dist/server.js",
+        "lint": "tsc --noEmit",
+        "format": "prettier --write src",
+        "clean": "npx rimraf dist"
+    },
+    "dependencies": {
+        "@consumet/extensions": "^1.8.8",
+        "@movie-web/providers": "^2.4.13",
+        "@omss/framework": "^1.1.26",
+        "cheerio": "^1.2.0",
+        "crypto-js": "^4.2.0",
+        "dotenv": "^16.4.5",
+        "glob": "^13.0.6",
+        "kaizoku-core": "^0.3.4"
+    },
+    "devDependencies": {
+        "@types/crypto-js": "^4.2.2",
+        "@types/node": "^22.7.4",
+        "prettier": "^3.3.3",
+        "tsx": "^4.19.1",
+        "typescript": "^5.6.2"
+    }
+}
