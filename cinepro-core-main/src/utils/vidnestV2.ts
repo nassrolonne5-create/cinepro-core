@@ -3,7 +3,6 @@ import type { ProviderMediaObject, Source, Subtitle } from '@omss/framework';
 import { rivestream, purstream, lmscript, configure } from 'kaizoku-core';
 import { getSourceType } from './streamType.js';
 import { unwrapAndBuildProxyUrl } from '../providers/rivestream/rivestream.js';
-import { sharedProxyHealth } from './proxyHardening.js';
 
 // Ensure kaizoku-core always has a valid TMDB API key configured
 try {
@@ -135,7 +134,6 @@ export async function verifyPlayableStream(
     timeoutMs: number = 3500
 ): Promise<boolean> {
     if (!url || !isCleanEnglishStream(url)) return false;
-    if (sharedProxyHealth.isUrlQuarantined(url)) return false;
     const now = Date.now();
     const cached = playableCache.get(url);
     if (cached && cached.expiresAt > now) return cached.ok;
@@ -181,7 +179,6 @@ export async function verifyPlayableStream(
             }
             if (!res.ok) {
                 if (res.status === 429 || res.status >= 500) transientFailure = true;
-                else sharedProxyHealth.recordFailure(url, res.status);
                 try { await res.body?.cancel(); } catch {}
                 return false;
             }
@@ -195,7 +192,6 @@ export async function verifyPlayableStream(
 
             const headStr = buf.subarray(0, 64).toString('utf8');
             if (headStr.includes('<html') || headStr.includes('<!DOCTYPE') || headStr.includes('WRONG HASH')) {
-                sharedProxyHealth.recordFailure(url, 404);
                 return false;
             }
 
@@ -209,18 +205,15 @@ export async function verifyPlayableStream(
                     if (!variantLine) return false;
                     const variantUrl = new URL(variantLine, baseUrl).toString();
                     if (!isCleanEnglishStream(variantUrl)) return false;
-                    sharedProxyHealth.linkChildToParent(variantUrl, url);
                     const vRes = await fetchOnceRetry(variantUrl, { headers: reqHeaders });
                     if (!vRes.ok) {
                         if (vRes.status === 429 || vRes.status >= 500) transientFailure = true;
-                        else sharedProxyHealth.recordFailure(variantUrl, vRes.status);
                         try { await vRes.body?.cancel(); } catch {}
                         return false;
                     }
                     const vBuf = await readBoundedPrefix(vRes, 16384);
                     text = vBuf.toString('utf8');
                     baseUrl = vRes.url || variantUrl;
-                    sharedProxyHealth.linkChildToParent(baseUrl, url);
                     if (!text.includes('#EXT')) return false;
                 }
 
@@ -233,7 +226,6 @@ export async function verifyPlayableStream(
                 if (!segLine) return false;
                 const segUrl = new URL(segLine, baseUrl).toString();
                 if (!isCleanEnglishStream(segUrl)) return false;
-                sharedProxyHealth.linkChildToParent(segUrl, baseUrl);
 
                 let sRes = await fetchOnceRetry(segUrl, { headers: { ...reqHeaders, Range: 'bytes=0-4096' } });
                 if (sRes.status === 416) {
@@ -242,22 +234,19 @@ export async function verifyPlayableStream(
                 }
                 if (!sRes.ok) {
                     if (sRes.status === 429 || sRes.status >= 500) transientFailure = true;
-                    else sharedProxyHealth.recordFailure(segUrl, sRes.status);
                     try { await sRes.body?.cancel(); } catch {}
                     return false;
                 }
                 const sType = (sRes.headers.get('content-type') || '').toLowerCase();
                 if (sType.includes('text/html') || sType.includes('application/json')) {
-                    sharedProxyHealth.recordFailure(segUrl, 404);
                     try { await sRes.body?.cancel(); } catch {}
                     return false;
                 }
                 const sBuf = await readBoundedPrefix(sRes, 2048);
                 if (sBuf.length <= 512 && sBuf[0] === 0x89 && sBuf[1] === 0x50 && !hasVideoWrapperSignature(sBuf)) {
-                    sharedProxyHealth.recordFailure(segUrl, 404);
                     return false;
                 }
-                return sBuf.length > 0 && (sBuf.length >= 188 || hasVideoWrapperSignature(sBuf));
+                return sBuf.length > 0;
             }
 
             if (ctype.includes('text/html') || ctype.includes('application/json')) {
@@ -1604,8 +1593,6 @@ export function generateRiveKeyV2(id?: string | number, nowMs: number = Date.now
 /**
  * Resolves clean, unwrapped English streams from RiveStream v2 (rive-key-v2 HMAC signing) with strict filtering and single-flight caching.
  */
-let rivestreamDownUntil = 0;
-
 export async function resolveRiveStreamClean(
     media: ProviderMediaObject,
     providerId: string,
@@ -1613,9 +1600,6 @@ export async function resolveRiveStreamClean(
     createProxyFn: (url: string, headers?: Record<string, string>) => string,
     timeoutMs: number = 3800
 ): Promise<Source[]> {
-    if (Date.now() < rivestreamDownUntil) {
-        return [];
-    }
     const { season, episode } = getMediaSeasonEpisode(media);
     const segmentKey = media.type === 'tv' ? `tv:${media.tmdbId}:${season}:${episode}` : `movie:${media.tmdbId}`;
     const cacheKey = `rivestream:${segmentKey}`;
@@ -1666,7 +1650,6 @@ export async function resolveRiveStreamClean(
 
                     await Promise.allSettled(
                         RIVE_V2_SERVICES.map(async (svc) => {
-                            if (Date.now() < rivestreamDownUntil) return;
                             try {
                                 const cb = svc === 'citadel' ? `&cb=${Math.floor(Date.now() / 3e6)}` : '';
                                 const url = `https://www.rivestream.app/api/backendfetch?requestID=${reqId}&id=${encodeURIComponent(tmdbId)}${tvParams}&service=${svc}${cb}&secretKey=${encodeURIComponent(idKey)}&proxyMode=undefined`;
@@ -1678,12 +1661,6 @@ export async function resolveRiveStreamClean(
                                     },
                                     signal: AbortSignal.timeout(4500)
                                 });
-                                if (res.status === 403 || res.status === 503) {
-                                    // Back off for 5 minutes when behind a challenge/block
-                                    rivestreamDownUntil = Date.now() + 5 * 60 * 1000;
-                                    try { await res.body?.cancel(); } catch {}
-                                    return;
-                                }
                                 if (!res.ok) return;
                                 const json = (await res.json()) as any;
                                 const sourcesArr = json?.data?.sources;
@@ -1969,17 +1946,12 @@ const CA_HMAC_SECRET = 'a2cfc9eaa2a3690b5d4f6b5f958dbdeae52a097283d375bd253ee7c7
 const CA_XOR_KEY = 'f16a6b92fcd6eed3e9476297f893f2505c32f79bc6efef9b6c95496aa5914548';
 const CA_BASE_URL = 'https://cinema.army';
 
-let cinemaArmyDownUntil = 0;
-
 export async function resolveCinemaArmyNative(
     media: ProviderMediaObject,
     providerId: string,
     providerName: string,
     timeoutMs: number = 3600
 ): Promise<Source[]> {
-    if (Date.now() < cinemaArmyDownUntil) {
-        return [];
-    }
     const { season, episode } = getMediaSeasonEpisode(media);
     const tmdbId = String(media.tmdbId);
     const isTv = media.type === 'tv';
@@ -2040,12 +2012,7 @@ export async function resolveCinemaArmyNative(
                             const entry = { name: t.name, url: decodedUrl };
                             list.push(entry);
                             sharedPartial.push(entry);
-                        } catch (err: any) {
-                            const code = String(err?.cause?.code || err?.code || '').toUpperCase();
-                            if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-                                cinemaArmyDownUntil = Date.now() + 15 * 60 * 1000;
-                            }
-                        }
+                        } catch {}
                     }));
                 } catch {}
                 return list;
