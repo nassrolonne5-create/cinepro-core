@@ -21,10 +21,10 @@ export class ConsumetSFlixProvider extends BaseProvider {
     readonly id = 'consumet-sflix';
     readonly name = 'SFlixLine';
     readonly enabled = true;
-    readonly BASE_URL = 'https://sflixline.com';
+    readonly BASE_URL = 'https://ysflix.pro';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Referer': 'https://sflixline.com/'
+        'Referer': 'https://ysflix.pro/'
     };
     readonly capabilities: ProviderCapabilities = {
         supportedContentTypes: ['tv', 'movies']

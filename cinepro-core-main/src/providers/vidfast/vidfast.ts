@@ -17,10 +17,10 @@ export class VidfastProvider extends BaseProvider {
     readonly id = 'vidfast';
     readonly name = 'VidFast';
     readonly enabled = true;
-    readonly BASE_URL = 'https://vidfast.pro';
+    readonly BASE_URL = 'https://vidfast.vc';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Referer': 'https://vidfast.pro/',
+        'Referer': 'https://vidfast.vc/',
         'X-Requested-With': 'XMLHttpRequest'
     };
 

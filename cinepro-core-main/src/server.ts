@@ -48,7 +48,7 @@ import {
     rewriteHlsManifest,
     build403HeaderFallbacks,
     decodeFlexibleProxyQuery,
-    ProxyHealthTracker
+    sharedProxyHealth as proxyHealth
 } from './utils/proxyHardening.js';
 import { invalidatePlayableCache, getUpstreamCacheStats } from './utils/vidnestV2.js';
 
@@ -68,8 +68,6 @@ process.on('uncaughtException', (err: any) => {
         process.exit(1);
     }
 });
-
-const proxyHealth = new ProxyHealthTracker();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -625,9 +623,10 @@ async function main() {
 
         // Rewrites all HLS lines (including extensionless chunk IDs) and strips Range from child proxy URLs
         proxyService.rewriteManifest = function (content: string, baseUrl: string, headers?: Record<string, any>): string {
-            return rewriteHlsManifest(content, baseUrl, headers, (resolvedUrl, childHeaders) =>
-                this.createProxyUrl(resolvedUrl, childHeaders)
-            );
+            return rewriteHlsManifest(content, baseUrl, headers, (resolvedUrl, childHeaders) => {
+                proxyHealth.linkChildToParent(resolvedUrl, baseUrl);
+                return this.createProxyUrl(resolvedUrl, childHeaders);
+            });
         };
 
         const isTransientFetchError = (err: any): boolean => {
@@ -1012,6 +1011,7 @@ async function main() {
             providersRegistered: providers.length,
             providersEnabled: providers.filter((p: any) => p.enabled).length,
             circuitBreakers: getCircuitBreakerSnapshot(),
+            proxyHealth: proxyHealth.getStats(),
             upstreamCache: getUpstreamCacheStats(),
             memoryMB: {
                 rss: Math.round(mem.rss / 1024 / 1024),
@@ -1100,14 +1100,16 @@ async function main() {
 
         safeWrite(`event: connected\ndata: ${JSON.stringify({ status: 'connected', cacheKey })}\n\n`);
 
-        // Check cache first: if already resolved, stream immediately
+        // Check cache first: if already resolved, stream immediately (excluding quarantined dead mirrors)
         try {
             const cached = await (server as any).sourceService.cache.get(cacheKey);
             if (cached && Array.isArray(cached.sources) && cached.sources.length > 0) {
-                for (const s of cached.sources) {
+                const healthy = cached.sources.filter((s: any) => !proxyHealth.isUrlQuarantined(s?.url));
+                const list = healthy.length > 0 ? healthy : cached.sources;
+                for (const s of list) {
                     if (!safeWrite(`event: source\ndata: ${JSON.stringify(rewriteSseSourceOrigin(s, reqBaseUrl))}\n\n`)) break;
                 }
-                safeWrite(`event: done\ndata: ${JSON.stringify({ status: 'complete', count: cached.sources.length })}\n\n`);
+                safeWrite(`event: done\ndata: ${JSON.stringify({ status: 'complete', count: list.length })}\n\n`);
                 safeEnd();
                 return;
             }
@@ -1116,6 +1118,7 @@ async function main() {
         // Subscribe to real-time provider source events as scrapers complete
         unsubscribe = subscribeToStreams(cacheKey, (event: any) => {
             if (event.type === 'source') {
+                if (proxyHealth.isUrlQuarantined(event.data?.url)) return;
                 safeWrite(`event: source\ndata: ${JSON.stringify(rewriteSseSourceOrigin(event.data, reqBaseUrl))}\n\n`);
             } else if (event.type === 'done') {
                 safeWrite(`event: done\ndata: ${JSON.stringify(event.data)}\n\n`);

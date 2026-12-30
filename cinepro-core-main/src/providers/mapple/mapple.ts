@@ -17,10 +17,10 @@ export class MappleProvider extends BaseProvider {
     readonly id = 'mapple';
     readonly name = 'Mapple';
     readonly enabled = true;
-    readonly BASE_URL = 'https://mapple.uk';
+    readonly BASE_URL = 'https://mapple.fun';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Referer': 'https://mapple.uk/'
+        'Referer': 'https://mapple.fun/'
     };
 
     readonly capabilities: ProviderCapabilities = {

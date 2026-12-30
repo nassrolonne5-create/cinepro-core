@@ -328,10 +328,13 @@ interface HostHealthBucket {
 export class ProxyHealthTracker {
     private readonly hostBuckets = new Map<string, HostHealthBucket>();
     private readonly quarantinedUrls = new Map<string, number>();
+    private readonly urlFailCounts = new Map<string, number>();
+    private readonly childToParent = new Map<string, string>();
     private readonly windowMs: number;
     private readonly quarantineMs: number;
+    private readonly maxLinks: number = 5000;
 
-    constructor(windowMs: number = 3 * 60 * 1000, quarantineMs: number = 90 * 1000) {
+    constructor(windowMs: number = 3 * 60 * 1000, quarantineMs: number = 3 * 60 * 1000) {
         this.windowMs = windowMs;
         this.quarantineMs = quarantineMs;
     }
@@ -353,9 +356,42 @@ export class ProxyHealthTracker {
         return bucket;
     }
 
+    /**
+     * Links a rewritten HLS variant or segment URL back to its parent manifest URL
+     * so a failing child segment immediately quarantines the parent across all mirrors.
+     */
+    linkChildToParent(childUrl: string, parentUrl: string): void {
+        const child = extractUpstreamUrlFromProxy(childUrl);
+        const parent = extractUpstreamUrlFromProxy(parentUrl);
+        if (!child || !parent || child === parent) return;
+        if (this.childToParent.size >= this.maxLinks && !this.childToParent.has(child)) {
+            const oldest = this.childToParent.keys().next().value;
+            if (oldest !== undefined) this.childToParent.delete(oldest);
+        }
+        this.childToParent.set(child, parent);
+    }
+
+    private quarantineWithParents(upstream: string, now: number): void {
+        let cur: string | undefined = upstream;
+        const visited = new Set<string>();
+        let hops = 0;
+        while (cur && hops < 4 && !visited.has(cur)) {
+            visited.add(cur);
+            this.quarantinedUrls.set(cur, now + this.quarantineMs);
+            cur = this.childToParent.get(cur);
+            hops++;
+        }
+        if (this.quarantinedUrls.size > 2000) {
+            for (const [k, exp] of this.quarantinedUrls.entries()) {
+                if (exp <= now) this.quarantinedUrls.delete(k);
+            }
+        }
+    }
+
     recordSuccess(rawUrl: string, now: number = Date.now()): void {
         const upstream = extractUpstreamUrlFromProxy(rawUrl);
         this.quarantinedUrls.delete(upstream);
+        this.urlFailCounts.delete(upstream);
         const host = this.extractHost(upstream);
         if (!host) return;
         const bucket = this.getBucket(host, now);
@@ -371,13 +407,16 @@ export class ProxyHealthTracker {
             statusCode === 410 ||
             statusCode === 451;
 
-        if (isTerminal) {
-            this.quarantinedUrls.set(upstream, now + this.quarantineMs);
-            if (this.quarantinedUrls.size > 2000) {
-                for (const [k, exp] of this.quarantinedUrls.entries()) {
-                    if (exp <= now) this.quarantinedUrls.delete(k);
-                }
-            }
+        const prevFails = this.urlFailCounts.get(upstream) ?? 0;
+        const nextFails = prevFails + 1;
+        this.urlFailCounts.set(upstream, nextFails);
+        if (this.urlFailCounts.size > 2000) {
+            const oldest = this.urlFailCounts.keys().next().value;
+            if (oldest !== undefined) this.urlFailCounts.delete(oldest);
+        }
+
+        if (isTerminal || (statusCode >= 500 && nextFails >= 3)) {
+            this.quarantineWithParents(upstream, now);
         }
 
         const host = this.extractHost(upstream);
@@ -388,13 +427,23 @@ export class ProxyHealthTracker {
 
     isUrlQuarantined(rawUrl: string, now: number = Date.now()): boolean {
         const upstream = extractUpstreamUrlFromProxy(rawUrl);
-        const until = this.quarantinedUrls.get(upstream);
-        if (!until) return false;
-        if (until <= now) {
-            this.quarantinedUrls.delete(upstream);
-            return false;
+        let cur: string | undefined = upstream;
+        const visited = new Set<string>();
+        let hops = 0;
+        while (cur && hops < 4 && !visited.has(cur)) {
+            visited.add(cur);
+            const until = this.quarantinedUrls.get(cur);
+            if (until) {
+                if (until <= now) {
+                    this.quarantinedUrls.delete(cur);
+                } else {
+                    return true;
+                }
+            }
+            cur = this.childToParent.get(cur);
+            hops++;
         }
-        return true;
+        return false;
     }
 
     /**
@@ -412,4 +461,19 @@ export class ProxyHealthTracker {
         if (failRate >= 0.5) return -120;
         return 0;
     }
+
+    getStats(now: number = Date.now()): { quarantinedUrls: number; trackedParents: number; trackedHosts: number } {
+        let active = 0;
+        for (const [k, exp] of this.quarantinedUrls.entries()) {
+            if (exp <= now) this.quarantinedUrls.delete(k);
+            else active++;
+        }
+        return {
+            quarantinedUrls: active,
+            trackedParents: this.childToParent.size,
+            trackedHosts: this.hostBuckets.size
+        };
+    }
 }
+
+export const sharedProxyHealth = new ProxyHealthTracker();

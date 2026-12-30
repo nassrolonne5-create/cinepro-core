@@ -3,6 +3,7 @@ import type { ProviderMediaObject, Source, Subtitle } from '@omss/framework';
 import { rivestream, purstream, lmscript, configure } from 'kaizoku-core';
 import { getSourceType } from './streamType.js';
 import { unwrapAndBuildProxyUrl } from '../providers/rivestream/rivestream.js';
+import { sharedProxyHealth } from './proxyHardening.js';
 
 // Ensure kaizoku-core always has a valid TMDB API key configured
 try {
@@ -134,6 +135,7 @@ export async function verifyPlayableStream(
     timeoutMs: number = 3500
 ): Promise<boolean> {
     if (!url || !isCleanEnglishStream(url)) return false;
+    if (sharedProxyHealth.isUrlQuarantined(url)) return false;
     const now = Date.now();
     const cached = playableCache.get(url);
     if (cached && cached.expiresAt > now) return cached.ok;
@@ -179,6 +181,7 @@ export async function verifyPlayableStream(
             }
             if (!res.ok) {
                 if (res.status === 429 || res.status >= 500) transientFailure = true;
+                else sharedProxyHealth.recordFailure(url, res.status);
                 try { await res.body?.cancel(); } catch {}
                 return false;
             }
@@ -192,6 +195,7 @@ export async function verifyPlayableStream(
 
             const headStr = buf.subarray(0, 64).toString('utf8');
             if (headStr.includes('<html') || headStr.includes('<!DOCTYPE') || headStr.includes('WRONG HASH')) {
+                sharedProxyHealth.recordFailure(url, 404);
                 return false;
             }
 
@@ -205,15 +209,18 @@ export async function verifyPlayableStream(
                     if (!variantLine) return false;
                     const variantUrl = new URL(variantLine, baseUrl).toString();
                     if (!isCleanEnglishStream(variantUrl)) return false;
+                    sharedProxyHealth.linkChildToParent(variantUrl, url);
                     const vRes = await fetchOnceRetry(variantUrl, { headers: reqHeaders });
                     if (!vRes.ok) {
                         if (vRes.status === 429 || vRes.status >= 500) transientFailure = true;
+                        else sharedProxyHealth.recordFailure(variantUrl, vRes.status);
                         try { await vRes.body?.cancel(); } catch {}
                         return false;
                     }
                     const vBuf = await readBoundedPrefix(vRes, 16384);
                     text = vBuf.toString('utf8');
                     baseUrl = vRes.url || variantUrl;
+                    sharedProxyHealth.linkChildToParent(baseUrl, url);
                     if (!text.includes('#EXT')) return false;
                 }
 
@@ -226,6 +233,7 @@ export async function verifyPlayableStream(
                 if (!segLine) return false;
                 const segUrl = new URL(segLine, baseUrl).toString();
                 if (!isCleanEnglishStream(segUrl)) return false;
+                sharedProxyHealth.linkChildToParent(segUrl, baseUrl);
 
                 let sRes = await fetchOnceRetry(segUrl, { headers: { ...reqHeaders, Range: 'bytes=0-4096' } });
                 if (sRes.status === 416) {
@@ -234,19 +242,22 @@ export async function verifyPlayableStream(
                 }
                 if (!sRes.ok) {
                     if (sRes.status === 429 || sRes.status >= 500) transientFailure = true;
+                    else sharedProxyHealth.recordFailure(segUrl, sRes.status);
                     try { await sRes.body?.cancel(); } catch {}
                     return false;
                 }
                 const sType = (sRes.headers.get('content-type') || '').toLowerCase();
                 if (sType.includes('text/html') || sType.includes('application/json')) {
+                    sharedProxyHealth.recordFailure(segUrl, 404);
                     try { await sRes.body?.cancel(); } catch {}
                     return false;
                 }
                 const sBuf = await readBoundedPrefix(sRes, 2048);
                 if (sBuf.length <= 512 && sBuf[0] === 0x89 && sBuf[1] === 0x50 && !hasVideoWrapperSignature(sBuf)) {
+                    sharedProxyHealth.recordFailure(segUrl, 404);
                     return false;
                 }
-                return sBuf.length > 0;
+                return sBuf.length > 0 && (sBuf.length >= 188 || hasVideoWrapperSignature(sBuf));
             }
 
             if (ctype.includes('text/html') || ctype.includes('application/json')) {

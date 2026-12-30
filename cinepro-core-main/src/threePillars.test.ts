@@ -279,3 +279,37 @@ test('raceWithTimeout resolves fast value and returns fallback on timeout withou
     assert.equal(typeof stats.playable, 'number');
     assert.equal(typeof stats.inFlight, 'number');
 });
+
+test('ProxyHealthTracker propagates child segment failures to parent manifest across mirrors and escalates 5xx', async () => {
+    const { ProxyHealthTracker } = await import('./utils/proxyHardening.js');
+    const tracker = new ProxyHealthTracker(60_000, 60_000);
+    const t0 = 2_000_000;
+    const master = 'https://cdn.example.net/movie/master.m3u8';
+    const variant = 'https://cdn.example.net/movie/1080p/index.m3u8';
+    const seg = 'https://edge.example.net/movie/1080p/seg-001.ts';
+    const mirroredMasterA = `http://localhost:3000/v1/proxy?data=${encodeURIComponent(JSON.stringify({ url: master, headers: { Referer: 'https://a.test/' } }))}`;
+    const mirroredMasterB = `http://localhost:3000/v1/proxy?data=${encodeURIComponent(JSON.stringify({ url: master, headers: { Referer: 'https://b.test/' } }))}`;
+
+    tracker.linkChildToParent(variant, master);
+    tracker.linkChildToParent(seg, variant);
+
+    // Child segment 403 immediately quarantines variant AND parent master across all mirrors
+    tracker.recordFailure(seg, 403, t0);
+    assert.equal(tracker.isUrlQuarantined(seg, t0 + 1000), true);
+    assert.equal(tracker.isUrlQuarantined(variant, t0 + 1000), true);
+    assert.equal(tracker.isUrlQuarantined(mirroredMasterA, t0 + 1000), true);
+    assert.equal(tracker.isUrlQuarantined(mirroredMasterB, t0 + 1000), true);
+
+    // Repeated 502s (3+) escalate into quarantine
+    const origin5xx = 'https://origin-down.example.net/stream.m3u8';
+    tracker.recordFailure(origin5xx, 502, t0);
+    tracker.recordFailure(origin5xx, 502, t0 + 100);
+    assert.equal(tracker.isUrlQuarantined(origin5xx, t0 + 200), false);
+    tracker.recordFailure(origin5xx, 502, t0 + 200);
+    assert.equal(tracker.isUrlQuarantined(origin5xx, t0 + 300), true);
+
+    const hStats = tracker.getStats(t0 + 500);
+    assert.ok(hStats.quarantinedUrls >= 4);
+    assert.equal(hStats.trackedParents, 2);
+});
+
