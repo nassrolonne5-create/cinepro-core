@@ -82,7 +82,6 @@ export class RivestreamProvider extends BaseProvider {
         try {
             const {
                 getMediaSeasonEpisode,
-                resolveCinejoyNative,
                 resolveRiveStreamClean,
                 resolveHexaNative,
                 resolveVidnestV2,
@@ -92,13 +91,6 @@ export class RivestreamProvider extends BaseProvider {
             getMediaSeasonEpisode(media);
 
             return await collectProviderTasks([
-                resolveCinejoyNative(
-                    media,
-                    this.id,
-                    this.name,
-                    (u, h) => this.createProxyUrl(u, h),
-                    14000
-                ),
                 resolveRiveStreamClean(
                     media,
                     this.id,
@@ -125,7 +117,7 @@ export class RivestreamProvider extends BaseProvider {
                     ],
                     3000
                 )
-            ], 8000);
+            ], 4800);
         } catch {
             return { sources: [], subtitles: [], diagnostics: [] };
         }

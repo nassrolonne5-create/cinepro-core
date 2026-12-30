@@ -11,7 +11,6 @@ import {
     isCleanEnglishStream,
     verifyPlayableStream,
     resolveVidnestV2,
-    resolveCinejoyNative,
     resolveHexaNative,
     resolveRiveStreamClean,
     collectVerifiedSources,
@@ -22,10 +21,10 @@ export class ConsumetSFlixProvider extends BaseProvider {
     readonly id = 'consumet-sflix';
     readonly name = 'SFlixLine';
     readonly enabled = true;
-    readonly BASE_URL = 'https://dsflix.win';
+    readonly BASE_URL = 'https://sflixline.com';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Referer': 'https://dsflix.win/'
+        'Referer': 'https://sflixline.com/'
     };
     readonly capabilities: ProviderCapabilities = {
         supportedContentTypes: ['tv', 'movies']
@@ -75,13 +74,6 @@ export class ConsumetSFlixProvider extends BaseProvider {
 
         return collectProviderTasks([
             trendiTask,
-            resolveCinejoyNative(
-                media,
-                this.id,
-                this.name,
-                (u, h) => this.createProxyUrl(u, h),
-                14000
-            ),
             resolveHexaNative(
                 media,
                 this.id,
@@ -108,7 +100,7 @@ export class ConsumetSFlixProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 3600
             )
-        ], 8000);
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

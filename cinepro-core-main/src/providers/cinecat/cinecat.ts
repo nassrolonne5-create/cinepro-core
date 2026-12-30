@@ -44,7 +44,7 @@ export class CinecatProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                15000
+                4400
             ),
             resolveVidnestV2(
                 media,
@@ -65,7 +65,7 @@ export class CinecatProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 2400
             )
-        ], 15500);
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

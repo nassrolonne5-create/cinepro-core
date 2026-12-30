@@ -16,11 +16,11 @@ export class CinemaArmyProvider extends BaseProvider {
     readonly id = 'cinemaarmy';
     readonly name = 'CinemaArmy';
     readonly enabled = true;
-    readonly BASE_URL = 'https://cinema.bz';
+    readonly BASE_URL = 'https://cinema.army';
     readonly HEADERS = {
         'Accept': 'application/json',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Origin': 'https://cinema.bz'
+        'Origin': 'https://cinema.army'
     };
 
     readonly capabilities: ProviderCapabilities = {

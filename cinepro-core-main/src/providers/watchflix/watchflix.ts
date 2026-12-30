@@ -17,10 +17,10 @@ export class WatchflixProvider extends BaseProvider {
     readonly id = 'watchflix';
     readonly name = 'WatchFlix';
     readonly enabled = true;
-    readonly BASE_URL = 'https://watchflix.cx';
+    readonly BASE_URL = 'https://watchflix.bz';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Referer': 'https://watchflix.cx/'
+        'Referer': 'https://watchflix.bz/'
     };
 
     readonly capabilities: ProviderCapabilities = {

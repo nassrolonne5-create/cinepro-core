@@ -12,12 +12,8 @@ export class PurstreamProvider extends BaseProvider {
     readonly id = 'purstream';
     readonly name = 'PurStream';
     readonly enabled = true;
-    readonly BASE_URL = 'https://purstream.bot';
-    readonly HEADERS = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        'Referer': 'https://purstream.bot/',
-        'Origin': 'https://purstream.bot'
-    };
+    readonly BASE_URL = 'https://purstream.fun';
+    readonly HEADERS = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' };
     readonly capabilities: ProviderCapabilities = { supportedContentTypes: ['movies', 'tv'] };
 
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> { return this.fetchSources(media); }

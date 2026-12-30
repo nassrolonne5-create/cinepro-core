@@ -42,7 +42,7 @@ export class EmbedSuProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                14000
+                4000
             ),
             resolveVidupNative(
                 media,
@@ -63,7 +63,7 @@ export class EmbedSuProvider extends BaseProvider {
                 ],
                 3000
             )
-        ], 14500);
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

@@ -17,10 +17,10 @@ export class VidfastProvider extends BaseProvider {
     readonly id = 'vidfast';
     readonly name = 'VidFast';
     readonly enabled = true;
-    readonly BASE_URL = 'https://vidfast.vc';
+    readonly BASE_URL = 'https://vidfast.pro';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Referer': 'https://vidfast.vc/',
+        'Referer': 'https://vidfast.pro/',
         'X-Requested-With': 'XMLHttpRequest'
     };
 
@@ -45,7 +45,7 @@ export class VidfastProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                15000
+                4400
             ),
             resolveVidupNative(
                 media,
@@ -73,7 +73,7 @@ export class VidfastProvider extends BaseProvider {
                 (u, h) => this.createProxyUrl(u, h),
                 2400
             )
-        ], 15500);
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

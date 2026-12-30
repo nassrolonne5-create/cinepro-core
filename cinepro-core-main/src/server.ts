@@ -40,14 +40,7 @@ import { Readable } from 'node:stream';
 import { knownThirdPartyProxies } from './thirdPartyProxies.js';
 import { streamPatterns } from './streamPatterns.js';
 import { configure as configureKaizoku } from 'kaizoku-core';
-import { setupThreePillarArchitecture, subscribeToStreams } from './threePillars.js';
-import {
-    durableBaseUrl,
-    forceRefreshDurableProxyTarget,
-    getDurableEntry,
-    resolveDurableProxyTarget,
-    resolveDurableSubpath
-} from './utils/durableSources.js';
+import { setupThreePillarArchitecture, subscribeToStreams, getCircuitBreakerSnapshot } from './threePillars.js';
 import {
     looksLikeManifestUrl,
     sanitizeUpstreamHeaders as normalizeProxyHeaders,
@@ -57,7 +50,24 @@ import {
     decodeFlexibleProxyQuery,
     ProxyHealthTracker
 } from './utils/proxyHardening.js';
-import { invalidatePlayableCache } from './utils/vidnestV2.js';
+import { invalidatePlayableCache, getUpstreamCacheStats } from './utils/vidnestV2.js';
+
+// Global durability guards: prevent transient upstream socket resets, aborted fetches,
+// or third-party provider bugs from crashing the Node.js process.
+process.on('unhandledRejection', (reason: any) => {
+    const msg = reason?.message || String(reason);
+    console.error('[Durability] Unhandled promise rejection intercepted:', msg);
+});
+
+process.on('uncaughtException', (err: any) => {
+    const code = String(err?.code || '').toUpperCase();
+    const msg = err?.message || String(err);
+    console.error(`[Durability] Uncaught exception intercepted (${code || 'ERR'}):`, msg);
+    // Only exit on fatal startup port-in-use or OOM-class errors; keep serving on transient stream/socket faults
+    if (code === 'EADDRINUSE' || code === 'EACCES') {
+        process.exit(1);
+    }
+});
 
 const proxyHealth = new ProxyHealthTracker();
 
@@ -360,16 +370,7 @@ async function main() {
                             const type = (s.type || '').toLowerCase();
                             const server = (s.server || '').toLowerCase();
                             const provName = (s.provider?.name || s.provider || '').toLowerCase();
-                            let url = (s.url || '').toLowerCase();
-                            if (url.includes('/v1/proxy')) {
-                                try {
-                                    const sid = new URL(s.url).searchParams.get('sid');
-                                    if (sid) {
-                                        const entry = getDurableEntry(sid);
-                                        if (entry?.url) url = entry.url.toLowerCase();
-                                    }
-                                } catch {}
-                            }
+                            const url = (s.url || '').toLowerCase();
 
                             // Severe penalty for foreign/dubbed audio (except multi-language IPTV Sports, StreamX & Anime Sub/Dub)
                             const isAnimeProvider =
@@ -503,7 +504,6 @@ async function main() {
 
     // Hardened Media Proxy: SSRF guard, dummy PNG rejection, arbitrary MPEG-TS / fMP4 / MKV wrapper stripping & fake MIME normalization
     const proxyService = (server as any).proxyService;
-    let durableProxyHandler: ((request: any, reply: any, sid: string) => Promise<any>) | null = null;
     if (proxyService) {
         const validateProxyTargetUrl = (rawUrl: string) => {
             let parsed: URL;
@@ -743,159 +743,6 @@ async function main() {
             return { response, effectiveHeaders, droppedRangeFor416 };
         };
 
-        const isManifestUrlLine = (line: string): boolean => {
-            if (line.startsWith('http://') || line.startsWith('https://') || line.startsWith('//') || line.startsWith('/')) return true;
-            return (
-                line.includes('.ts') ||
-                line.includes('.m3u8') ||
-                line.includes('.mp4') ||
-                line.includes('.m4s') ||
-                line.includes('.webm') ||
-                line.includes('.vtt') ||
-                line.includes('.key') ||
-                line.includes('/') ||
-                /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+/.test(line)
-            );
-        };
-
-        const resolveManifestUrl = (baseUrl: string, targetUrl: string): string => {
-            try {
-                if (/^https?:\/\//i.test(targetUrl)) return targetUrl;
-                return new URL(targetUrl, baseUrl).toString();
-            } catch {
-                try {
-                    return baseUrl.substring(0, baseUrl.lastIndexOf('/') + 1) + targetUrl;
-                } catch {
-                    return targetUrl;
-                }
-            }
-        };
-
-        const buildDurableManifestUrl = (
-            resolvedUrl: string,
-            headers: Record<string, string>,
-            durable: { sid: string; masterUrl: string }
-        ): string => {
-            try {
-                const masterBase = new URL(durableBaseUrl(durable.masterUrl));
-                const resolved = new URL(resolvedUrl);
-                if (resolved.origin === masterBase.origin && resolved.pathname.startsWith(masterBase.pathname)) {
-                    const rel = resolved.pathname.slice(masterBase.pathname.length) + resolved.search;
-                    if (rel && !rel.startsWith('/')) {
-                        return `/v1/proxy/video.mp4?sid=${encodeURIComponent(durable.sid)}&p=${encodeURIComponent(rel)}`;
-                    }
-                }
-            } catch {}
-            const data = JSON.stringify({ url: resolvedUrl, headers });
-            return `/v1/proxy?data=${encodeURIComponent(data)}`;
-        };
-
-        const rewriteDurableManifest = (
-            content: string,
-            baseUrl: string,
-            headers: Record<string, string>,
-            durable: { sid: string; masterUrl: string }
-        ): string => {
-            const lines = content.split('\n');
-            const rewrittenLines: string[] = [];
-            for (const line of lines) {
-                const trimmedLine = line.trim();
-                if (line.startsWith('#') && /URI\s*=\s*["']([^"']+)["']/i.test(line)) {
-                    rewrittenLines.push(
-                        line.replace(/URI\s*=\s*["']([^"']+)["']/gi, (match, capturedUrl) => {
-                            const resolvedUrl = resolveManifestUrl(baseUrl, capturedUrl);
-                            const proxiedUrl = buildDurableManifestUrl(resolvedUrl, headers, durable);
-                            const quote = match.includes('"') ? '"' : "'";
-                            return `URI=${quote}${proxiedUrl}${quote}`;
-                        })
-                    );
-                    continue;
-                }
-                if (line.startsWith('#') || trimmedLine === '') {
-                    rewrittenLines.push(line);
-                    continue;
-                }
-                if (isManifestUrlLine(trimmedLine)) {
-                    const resolvedUrl = resolveManifestUrl(baseUrl, trimmedLine);
-                    const proxiedUrl = buildDurableManifestUrl(resolvedUrl, headers, durable);
-                    const indent = line.match(/^\s*/)?.[0] ?? '';
-                    rewrittenLines.push(indent + proxiedUrl);
-                } else {
-                    rewrittenLines.push(line);
-                }
-            }
-            return rewrittenLines.join('\n');
-        };
-
-        const durableSubpathOverrides = new Map<string, string>();
-        const subpathOverrideKey = (sid: string, masterUrl: string, p: string) => `${sid}|${masterUrl}|${p.split('?')[0]}`;
-
-        const resolveSubpathFromFreshMaster = async (
-            masterUrl: string,
-            p: string,
-            headers: Record<string, string>
-        ): Promise<string | null> => {
-            try {
-                const res = await proxyService.fetchWithTimeout(masterUrl, { method: 'GET', headers }, 12000);
-                if (!res.ok) {
-                    try { await res.body?.cancel(); } catch {}
-                    return null;
-                }
-                const manifest = await res.text();
-                if (!manifest || manifest.length > 10 * 1024 * 1024) return null;
-                const base = new URL(durableBaseUrl(masterUrl));
-                const targetPath = p.split('?')[0].replace(/^\/+/, '');
-                const targetFull = p.replace(/^\/+/, '');
-                const candidates: Array<{ rel: string; full: string; resolved: string }> = [];
-                const addCandidate = (raw: string) => {
-                    const resolved = resolveManifestUrl(masterUrl, raw);
-                    try {
-                        const parsed = new URL(resolved);
-                        if (parsed.origin !== base.origin || !parsed.pathname.startsWith(base.pathname)) return;
-                        const rel = parsed.pathname.slice(base.pathname.length);
-                        candidates.push({ rel, full: rel + parsed.search, resolved });
-                    } catch {}
-                };
-                for (const line of manifest.split('\n')) {
-                    const trimmed = line.trim();
-                    if (!trimmed) continue;
-                    if (trimmed.startsWith('#')) {
-                        const uriRe = /URI\s*=\s*["']([^"']+)["']/gi;
-                        let m: RegExpExecArray | null;
-                        while ((m = uriRe.exec(trimmed)) !== null) {
-                            if (m[1]) addCandidate(m[1]);
-                        }
-                    } else if (isManifestUrlLine(trimmed)) {
-                        addCandidate(trimmed);
-                    }
-                }
-                const exact = candidates.find((c) => c.full === targetFull);
-                if (exact) return exact.resolved;
-                const byPath = candidates.find((c) => c.rel === targetPath);
-                return byPath?.resolved || null;
-            } catch {
-                return null;
-            }
-        };
-
-        const isRecoverableDurableError = (err: any): boolean => {
-            const status = Number(err?.statusCode || err?.status || 0);
-            const msg = String(err?.message || err || '').toLowerCase();
-            return (
-                status === 400 ||
-                status === 401 ||
-                status === 403 ||
-                status === 404 ||
-                status === 410 ||
-                msg.includes('expired') ||
-                msg.includes('invalid token') ||
-                msg.includes('invalid link') ||
-                msg.includes('wrong hash') ||
-                msg.includes('dummy png') ||
-                msg.includes('not found')
-            );
-        };
-
         proxyService.handleBufferedRequest = async function (proxyData: any) {
             validateProxyTargetUrl(proxyData.url);
             const isLikelyManifest = looksLikeManifestUrl(proxyData.url);
@@ -972,9 +819,7 @@ async function main() {
                 }
                 // Use post-redirect final URL as base so redirected playlists resolve relative segments accurately
                 const effectiveBaseUrl = response.url || proxyData.url;
-                const rewrittenContent = proxyData?.durable?.sid && proxyData?.durable?.masterUrl
-                    ? rewriteDurableManifest(manifestContent, effectiveBaseUrl, effectiveHeaders, proxyData.durable)
-                    : this.rewriteManifest(manifestContent, effectiveBaseUrl, effectiveHeaders);
+                const rewrittenContent = this.rewriteManifest(manifestContent, effectiveBaseUrl, effectiveHeaders);
                 responseData = Buffer.from(rewrittenContent, 'utf-8');
                 outContentType = manifestContent.includes('<MPD')
                     ? 'application/dash+xml'
@@ -1067,6 +912,10 @@ async function main() {
             proxyHealth.recordSuccess(proxyData.url);
 
             const nodeStream = Readable.fromWeb(response.body as any);
+            nodeStream.on('error', (streamErr: any) => {
+                proxyHealth.recordFailure(proxyData.url, 502);
+                console.warn(`[Proxy] Upstream stream error for ${proxyData.url}: ${streamErr?.message || 'Error'}`);
+            });
             let contentType = (response.headers.get('content-type') ?? '').split(';')[0].trim() || this.getMimeType(proxyData.url);
             if (isDisguisedNonMediaMime(contentType)) {
                 const byExt = this.getMimeType(proxyData.url);
@@ -1096,70 +945,6 @@ async function main() {
                 headers: headersOut
             };
         };
-
-        durableProxyHandler = async (request: any, reply: any, sid: string) => {
-            const p = typeof request.query?.p === 'string' ? request.query.p : '';
-            const buildHeaders = (base?: Record<string, any>): Record<string, string> => {
-                const headers: Record<string, string> = sanitizeUpstreamHeaders(base);
-                delete headers.range;
-                delete headers.Range;
-                if (request.headers.range) headers.range = String(request.headers.range);
-                if (request.headers.Range) headers.Range = String(request.headers.Range);
-                return headers;
-            };
-
-            const target = await resolveDurableProxyTarget(sid);
-            const attempt = async (masterUrl: string, headers: Record<string, string>, explicitUrl?: string) => {
-                const override = explicitUrl || (p ? durableSubpathOverrides.get(subpathOverrideKey(sid, masterUrl, p)) : undefined);
-                const resolvedUrl = override || (p ? resolveDurableSubpath(masterUrl, p) : masterUrl);
-                const proxyData = { url: resolvedUrl, headers, durable: { sid, masterUrl } };
-                return await proxyService.proxyRequest(encodeURIComponent(JSON.stringify(proxyData)));
-            };
-
-            let response: any = null;
-            let lastErr: any = null;
-            let masterUrl = target.url;
-            let attemptHeaders = buildHeaders(target.headers);
-            try {
-                response = await attempt(masterUrl, attemptHeaders);
-            } catch (err) {
-                lastErr = err;
-                if (!isRecoverableDurableError(err)) throw err;
-            }
-
-            if (!response) {
-                try {
-                    const refreshed = await forceRefreshDurableProxyTarget(sid, masterUrl);
-                    masterUrl = refreshed.url;
-                    attemptHeaders = buildHeaders(refreshed.headers);
-                } catch {}
-                try {
-                    response = await attempt(masterUrl, attemptHeaders);
-                } catch (err) {
-                    lastErr = err;
-                    if (!isRecoverableDurableError(err) || !p) throw err;
-                }
-                if (!response && p) {
-                    const mappedUrl = await resolveSubpathFromFreshMaster(masterUrl, p, attemptHeaders);
-                    if (mappedUrl) {
-                        response = await attempt(masterUrl, attemptHeaders, mappedUrl);
-                        if (response && durableSubpathOverrides.size < 10000) {
-                            durableSubpathOverrides.set(subpathOverrideKey(sid, masterUrl, p), mappedUrl);
-                        }
-                    } else if (lastErr) {
-                        throw lastErr;
-                    }
-                }
-            }
-            if (!response) {
-                throw new OMSSError('INTERNAL_ERROR', 'Durable proxy request failed', 502);
-            }
-            if ('stream' in response) {
-                reply.code(response.statusCode).headers(response.headers).type(response.contentType);
-                return reply.send(response.stream);
-            }
-            return reply.code(response.statusCode).headers(response.headers || {}).type(response.contentType).send(response.data);
-        };
     }
 
     // Wrap proxyController.proxy to accept double-encoded ?data= and direct ?url= params cleanly
@@ -1179,10 +964,6 @@ async function main() {
     }
 
     const handleProxyVideoRoute = async (request: any, reply: any) => {
-        const sid = typeof request.query?.sid === 'string' ? request.query.sid : '';
-        if (sid && durableProxyHandler) {
-            return await durableProxyHandler(request, reply, sid);
-        }
         if (request.method === 'HEAD') {
             const decoded = decodeFlexibleProxyQuery(request.query as any);
             if (!decoded?.url) {
@@ -1221,10 +1002,58 @@ async function main() {
         handler: handleProxyVideoRoute
     });
 
-    // Real-Time Server-Sent Events (SSE) Progressive Streaming for Movies
-    app.get('/v1/movies/:id/stream', async (request: any, reply: any) => {
-        const id = request.params.id;
-        const cacheKey = `movie:${id}`;
+    // Lightweight Health & Durability Readiness Endpoint (never triggers TMDB/scrapers)
+    const healthHandler = async (_request: any, reply: any) => {
+        const mem = process.memoryUsage();
+        const providers = registry.getProviders();
+        return reply.code(200).send({
+            status: 'ok',
+            uptimeSeconds: Math.floor(process.uptime()),
+            providersRegistered: providers.length,
+            providersEnabled: providers.filter((p: any) => p.enabled).length,
+            circuitBreakers: getCircuitBreakerSnapshot(),
+            upstreamCache: getUpstreamCacheStats(),
+            memoryMB: {
+                rss: Math.round(mem.rss / 1024 / 1024),
+                heapUsed: Math.round(mem.heapUsed / 1024 / 1024),
+                heapTotal: Math.round(mem.heapTotal / 1024 / 1024)
+            },
+            timestamp: new Date().toISOString()
+        });
+    };
+    app.get('/health', healthHandler);
+    app.get('/healthz', healthHandler);
+
+    // Helper to rewrite localhost URLs in SSE payloads to the caller's public origin
+    const rewriteSseSourceOrigin = (src: any, baseUrl: string) => {
+        if (!src || typeof src !== 'object') return src;
+        try {
+            const rawJson = JSON.stringify(src);
+            if (!rawJson.includes('localhost:3000') && !rawJson.includes('127.0.0.1:3000')) {
+                return src;
+            }
+            return JSON.parse(
+                rawJson
+                    .replace(/https?:\/\/localhost:3000/g, baseUrl)
+                    .replace(/https?:\/\/127\.0\.0\.1:3000/g, baseUrl)
+                    .replace(/https?%3A%2F%2Flocalhost%3A3000/gi, encodeURIComponent(baseUrl))
+                    .replace(/https?%3A%2F%2F127\.0\.0\.1%3A3000/gi, encodeURIComponent(baseUrl))
+            );
+        } catch {
+            return src;
+        }
+    };
+
+    const SSE_MAX_LIFETIME_MS = 60_000;
+    const SSE_HEARTBEAT_MS = 15_000;
+
+    async function handleSseStream(
+        request: any,
+        reply: any,
+        cacheKey: string,
+        triggerScrape: () => Promise<any>
+    ) {
+        const reqBaseUrl = getRequestPublicBaseUrl(request);
 
         reply.raw.writeHead(200, {
             'Content-Type': 'text/event-stream',
@@ -1234,58 +1063,88 @@ async function main() {
             'X-Accel-Buffering': 'no'
         });
 
-        // Push initial heartbeat/connected event
-        reply.raw.write(`event: connected\ndata: ${JSON.stringify({ status: 'connected', cacheKey })}\n\n`);
-
-        // Helper to rewrite localhost URLs in SSE payloads to the caller's public origin
-        const rewriteSseSourceOrigin = (src: any, baseUrl: string) => {
-            if (!src || typeof src !== 'object') return src;
+        let closed = false;
+        const safeWrite = (chunk: string) => {
+            if (closed || reply.raw.destroyed || reply.raw.writableEnded) return false;
             try {
-                const rawJson = JSON.stringify(src);
-                if (!rawJson.includes('localhost:3000') && !rawJson.includes('127.0.0.1:3000')) {
-                    return src;
-                }
-                return JSON.parse(
-                    rawJson
-                        .replace(/https?:\/\/localhost:3000/g, baseUrl)
-                        .replace(/https?:\/\/127\.0\.0\.1:3000/g, baseUrl)
-                        .replace(/https?%3A%2F%2Flocalhost%3A3000/gi, encodeURIComponent(baseUrl))
-                        .replace(/https?%3A%2F%2F127\.0\.0\.1%3A3000/gi, encodeURIComponent(baseUrl))
-                );
+                reply.raw.write(chunk);
+                return true;
             } catch {
-                return src;
+                closed = true;
+                return false;
             }
         };
 
-        const reqBaseUrl = getRequestPublicBaseUrl(request);
+        let unsubscribe: () => void = () => {};
+        let heartbeatTimer: NodeJS.Timeout | undefined;
+        let maxLifeTimer: NodeJS.Timeout | undefined;
+
+        const cleanup = () => {
+            if (closed) return;
+            closed = true;
+            if (heartbeatTimer) clearInterval(heartbeatTimer);
+            if (maxLifeTimer) clearTimeout(maxLifeTimer);
+            try { unsubscribe(); } catch {}
+        };
+
+        const safeEnd = () => {
+            cleanup();
+            if (!reply.raw.destroyed && !reply.raw.writableEnded) {
+                try { reply.raw.end(); } catch {}
+            }
+        };
+
+        request.raw.on('close', cleanup);
+        request.raw.on('error', cleanup);
+        reply.raw.on('error', cleanup);
+
+        safeWrite(`event: connected\ndata: ${JSON.stringify({ status: 'connected', cacheKey })}\n\n`);
 
         // Check cache first: if already resolved, stream immediately
-        const cached = await (server as any).sourceService.cache.get(cacheKey);
-        if (cached && Array.isArray(cached.sources) && cached.sources.length > 0) {
-            for (const s of cached.sources) {
-                reply.raw.write(`event: source\ndata: ${JSON.stringify(rewriteSseSourceOrigin(s, reqBaseUrl))}\n\n`);
+        try {
+            const cached = await (server as any).sourceService.cache.get(cacheKey);
+            if (cached && Array.isArray(cached.sources) && cached.sources.length > 0) {
+                for (const s of cached.sources) {
+                    if (!safeWrite(`event: source\ndata: ${JSON.stringify(rewriteSseSourceOrigin(s, reqBaseUrl))}\n\n`)) break;
+                }
+                safeWrite(`event: done\ndata: ${JSON.stringify({ status: 'complete', count: cached.sources.length })}\n\n`);
+                safeEnd();
+                return;
             }
-            reply.raw.write(`event: done\ndata: ${JSON.stringify({ status: 'complete', count: cached.sources.length })}\n\n`);
-            reply.raw.end();
-            return;
-        }
+        } catch {}
 
         // Subscribe to real-time provider source events as scrapers complete
-        const unsubscribe = subscribeToStreams(cacheKey, (event: any) => {
+        unsubscribe = subscribeToStreams(cacheKey, (event: any) => {
             if (event.type === 'source') {
-                reply.raw.write(`event: source\ndata: ${JSON.stringify(rewriteSseSourceOrigin(event.data, reqBaseUrl))}\n\n`);
+                safeWrite(`event: source\ndata: ${JSON.stringify(rewriteSseSourceOrigin(event.data, reqBaseUrl))}\n\n`);
             } else if (event.type === 'done') {
-                reply.raw.write(`event: done\ndata: ${JSON.stringify(event.data)}\n\n`);
-                reply.raw.end();
+                safeWrite(`event: done\ndata: ${JSON.stringify(event.data)}\n\n`);
+                safeEnd();
             }
         });
 
-        request.raw.on('close', () => {
-            unsubscribe();
-        });
+        heartbeatTimer = setInterval(() => {
+            if (!safeWrite(': ping\n\n')) {
+                safeEnd();
+            }
+        }, SSE_HEARTBEAT_MS);
+        heartbeatTimer.unref?.();
 
-        // Trigger Three-Pillars background scraping
-        (server as any).sourceService.getMovieSources(id).catch(() => {});
+        maxLifeTimer = setTimeout(() => {
+            safeWrite(`event: done\ndata: ${JSON.stringify({ status: 'timeout' })}\n\n`);
+            safeEnd();
+        }, SSE_MAX_LIFETIME_MS);
+        maxLifeTimer.unref?.();
+
+        triggerScrape().catch(() => {});
+    }
+
+    // Real-Time Server-Sent Events (SSE) Progressive Streaming for Movies
+    app.get('/v1/movies/:id/stream', async (request: any, reply: any) => {
+        const id = request.params.id;
+        return handleSseStream(request, reply, `movie:${id}`, () =>
+            (server as any).sourceService.getMovieSources(id)
+        );
     });
 
     // Real-Time Server-Sent Events (SSE) Progressive Streaming for TV Episodes
@@ -1293,62 +1152,9 @@ async function main() {
         const id = request.params.id;
         const s = Number(request.params.s || 1);
         const e = Number(request.params.e || 1);
-        const cacheKey = `tv:${id}:s${s}:e${e}`;
-        const reqBaseUrl = getRequestPublicBaseUrl(request);
-
-        reply.raw.writeHead(200, {
-            'Content-Type': 'text/event-stream',
-            'Cache-Control': 'no-cache, no-transform',
-            'Connection': 'keep-alive',
-            'Access-Control-Allow-Origin': '*',
-            'X-Accel-Buffering': 'no'
-        });
-
-        reply.raw.write(`event: connected\ndata: ${JSON.stringify({ status: 'connected', cacheKey })}\n\n`);
-
-        const rewriteSseSourceOrigin = (src: any, baseUrl: string) => {
-            if (!src || typeof src !== 'object') return src;
-            try {
-                const rawJson = JSON.stringify(src);
-                if (!rawJson.includes('localhost:3000') && !rawJson.includes('127.0.0.1:3000')) {
-                    return src;
-                }
-                return JSON.parse(
-                    rawJson
-                        .replace(/https?:\/\/localhost:3000/g, baseUrl)
-                        .replace(/https?:\/\/127\.0\.0\.1:3000/g, baseUrl)
-                        .replace(/https?%3A%2F%2Flocalhost%3A3000/gi, encodeURIComponent(baseUrl))
-                        .replace(/https?%3A%2F%2F127\.0\.0\.1%3A3000/gi, encodeURIComponent(baseUrl))
-                );
-            } catch {
-                return src;
-            }
-        };
-
-        const cached = await (server as any).sourceService.cache.get(cacheKey);
-        if (cached && Array.isArray(cached.sources) && cached.sources.length > 0) {
-            for (const src of cached.sources) {
-                reply.raw.write(`event: source\ndata: ${JSON.stringify(rewriteSseSourceOrigin(src, reqBaseUrl))}\n\n`);
-            }
-            reply.raw.write(`event: done\ndata: ${JSON.stringify({ status: 'complete', count: cached.sources.length })}\n\n`);
-            reply.raw.end();
-            return;
-        }
-
-        const unsubscribe = subscribeToStreams(cacheKey, (event: any) => {
-            if (event.type === 'source') {
-                reply.raw.write(`event: source\ndata: ${JSON.stringify(rewriteSseSourceOrigin(event.data, reqBaseUrl))}\n\n`);
-            } else if (event.type === 'done') {
-                reply.raw.write(`event: done\ndata: ${JSON.stringify(event.data)}\n\n`);
-                reply.raw.end();
-            }
-        });
-
-        request.raw.on('close', () => {
-            unsubscribe();
-        });
-
-        (server as any).sourceService.getTVSources(id, s, e).catch(() => {});
+        return handleSseStream(request, reply, `tv:${id}:s${s}:e${e}`, () =>
+            (server as any).sourceService.getTVSources(id, s, e)
+        );
     });
 
     // Helper to resolve public origin for SSE stream URLs
@@ -1376,14 +1182,32 @@ async function main() {
     
     // Anti-Sleep Heartbeat for Render's free tier
     // Sends a ping to itself every 14 minutes to prevent the container from sleeping
+    let heartbeatHandle: NodeJS.Timeout | undefined;
     if (process.env.RENDER_EXTERNAL_URL) {
         console.log(`[Heartbeat] Anti-sleep activated. Pinging ${process.env.RENDER_EXTERNAL_URL} every 14 minutes.`);
-        setInterval(() => {
-            fetch(process.env.RENDER_EXTERNAL_URL as string)
+        heartbeatHandle = setInterval(() => {
+            fetch(process.env.RENDER_EXTERNAL_URL as string, { signal: AbortSignal.timeout(10000) })
                 .then(res => console.log(`[Heartbeat] Kept server awake: ${res.status}`))
                 .catch(err => console.error(`[Heartbeat] Ping failed:`, err.message));
         }, 14 * 60 * 1000);
+        heartbeatHandle.unref?.();
     }
+
+    // Graceful shutdown so deployments/restarts drain active connections cleanly
+    let shuttingDown = false;
+    const shutdown = (signal: string) => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        console.log(`[Durability] Received ${signal}. Shutting down gracefully...`);
+        if (heartbeatHandle) clearInterval(heartbeatHandle);
+        const forceTimer = setTimeout(() => process.exit(0), 5000);
+        forceTimer.unref?.();
+        Promise.resolve(app.close?.())
+            .catch(() => {})
+            .finally(() => process.exit(0));
+    };
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
     
     const uiUrl = `https://ui.cinepro.cc/?omssurl=${encodeURIComponent(publicUrl)}`;
     const title = '🚀 CinePro/ui is in public testing';

@@ -5,6 +5,7 @@ import type {
     ProviderResult,
     Source
 } from '@omss/framework';
+import { getVidVaultToken } from '../../utils/vidvaultToken.js';
 import {
     getMediaSeasonEpisode,
     isCleanEnglishStream,
@@ -23,8 +24,8 @@ export class VidVaultProvider extends BaseProvider {
     readonly BASE_URL = 'https://vidvault.to';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Referer': 'https://vidvault.to/',
-        'Origin': 'https://vidvault.to'
+        'Referer': 'https://vidvault.ru/',
+        'Origin': 'https://vidvault.ru'
     };
 
     readonly capabilities: ProviderCapabilities = {
@@ -44,43 +45,43 @@ export class VidVaultProvider extends BaseProvider {
 
         const vaultTask = (async () => {
             try {
-                const endpoint = media.type === 'tv'
-                    ? `${this.BASE_URL}/api/tv/${Number(media.tmdbId)}/${season}/${episode}`
-                    : `${this.BASE_URL}/api/movie/${Number(media.tmdbId)}`;
-                const res = await fetch(endpoint, {
+                const token = await getVidVaultToken();
+                if (!token) return [] as Source[];
+                const bodyPayload = media.type === 'tv'
+                    ? { type: 'tv', tmdbId: Number(media.tmdbId), season, episode }
+                    : { type: 'movie', tmdbId: Number(media.tmdbId) };
+
+                const res = await fetch(`${this.BASE_URL}/api/download-proxy`, {
+                    method: 'POST',
                     headers: {
                         ...this.HEADERS,
-                        'Accept': 'application/json'
+                        'Content-Type': 'application/json',
+                        'x-request-token': token
                     },
-                    signal: AbortSignal.timeout(2600)
+                    body: JSON.stringify(bodyPayload),
+                    signal: AbortSignal.timeout(1800)
                 });
                 if (!res.ok) return [] as Source[];
                 const data = (await res.json()) as any;
-                const files = Array.isArray(data?.files) ? data.files : [];
-                const checks = files.map(async (file: any) => {
-                    const rawUrl = typeof file?.url === 'string' ? file.url : '';
-                    const quality = String(file?.quality || '1080p');
-                    const language = String(file?.language || 'English');
-                    if (!rawUrl || !isCleanEnglishStream(rawUrl, 'Master HD', quality)) return null;
-                    if (language && !language.toLowerCase().includes('english')) return null;
-                    if (!(await verifyPlayableStream(rawUrl, this.HEADERS, 2200))) return null;
-                    const proxied = this.createProxyUrl(rawUrl, this.HEADERS);
-                    return {
-                        url: proxied,
-                        quality,
-                        type: rawUrl.includes('.m3u8') ? 'hls' : 'mp4',
-                        server: `Master HD ${quality}`,
-                        audioTracks: [{ language: 'en', label: 'English' }],
-                        provider: {
-                            name: `${this.name} (Master HD ${quality})`,
-                            id: `${this.id}-masterhd-${quality.toLowerCase().replace(/[^a-z0-9]/g, '')}`
-                        }
-                    } as Source;
-                });
-                const settled = await Promise.allSettled(checks);
-                return settled
-                    .map((r) => (r.status === 'fulfilled' ? r.value : null))
-                    .filter((s): s is Source => Boolean(s));
+                const list: Source[] = [];
+                const rawUrl = data?.mkvV2Data?.url || data?.mkvData?.url;
+                if (rawUrl && isCleanEnglishStream(rawUrl, 'Master HD', '1080p')) {
+                    if (await verifyPlayableStream(rawUrl, this.HEADERS, 2200)) {
+                        const proxied = this.createProxyUrl(rawUrl, this.HEADERS);
+                        list.push({
+                            url: proxied,
+                            quality: '1080p',
+                            type: 'mp4',
+                            server: 'Master HD',
+                            audioTracks: [{ language: 'en', label: 'English' }],
+                            provider: {
+                                name: `${this.name} (Master HD)`,
+                                id: `${this.id}-masterhd`
+                            }
+                        });
+                    }
+                }
+                return list;
             } catch {
                 return [] as Source[];
             }

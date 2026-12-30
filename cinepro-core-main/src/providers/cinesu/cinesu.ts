@@ -16,8 +16,7 @@ export class CinesuProvider extends BaseProvider {
     readonly id = 'cinesu';
     readonly name = 'CineSu';
     readonly enabled = true;
-    // Current CineSu streams are served through the upstream SDK's glendale-plumbing.com host
-    readonly BASE_URL = 'https://glendale-plumbing.com';
+    readonly BASE_URL = 'https://cinesu.net';
     readonly HEADERS = {};
     readonly capabilities: ProviderCapabilities = {
         supportedContentTypes: ['movies', 'tv']

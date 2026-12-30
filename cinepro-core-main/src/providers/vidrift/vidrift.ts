@@ -18,11 +18,11 @@ export class VidRiftProvider extends BaseProvider {
     readonly id = 'vidrift';
     readonly name = 'VidRift';
     readonly enabled = true;
-    readonly BASE_URL = 'https://embed.vidrift.in';
+    readonly BASE_URL = 'https://embed.vidrift.net';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-        'Referer': 'https://embed.vidrift.in/',
-        'Origin': 'https://embed.vidrift.in'
+        'Referer': 'https://vidrift.net/',
+        'Origin': 'https://vidrift.net'
     };
 
     readonly capabilities: ProviderCapabilities = {

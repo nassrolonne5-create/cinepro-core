@@ -4,20 +4,8 @@ import {
     countUniqueUpstreamHosts,
     isRichCachedResponse,
     mergeSources,
-    mergeRefreshedSources,
     formatAndNamespaceSources
 } from './threePillars.js';
-import {
-    __resetDurableSourcesForTest,
-    durableBaseUrl,
-    forceRefreshDurableProxyTarget,
-    getDurableEntry,
-    inferUrlExpiryMs,
-    registerDurableSource,
-    resolveDurableProxyTarget,
-    resolveDurableSubpath,
-    setDurableMediaRefresher
-} from './utils/durableSources.js';
 import {
     DEFAULT_VIDNEST_BACKENDS,
     normalizeVidnestBackendPath,
@@ -26,7 +14,6 @@ import {
     isCleanEnglishStream
 } from './utils/vidnestV2.js';
 import { unwrapAndBuildProxyUrl } from './providers/rivestream/rivestream.js';
-import { decryptMeowTvPayload } from './utils/meowNative.js';
 
 test('DEFAULT_VIDNEST_BACKENDS keeps healthy flixhq/vidzee and remaps dead rpmvid/ophim', () => {
     const paths = DEFAULT_VIDNEST_BACKENDS.map((b) => b.path);
@@ -250,165 +237,45 @@ test('ProxyHealthTracker quarantines terminal failures and penalizes failing hos
     assert.equal(tracker.getHostScorePenalty(proxiedA, t0 + 5000), 0);
 });
 
+test('getCircuitBreakerSnapshot tracks open breakers accurately', async () => {
+    const {
+        recordProviderFailure,
+        recordProviderSuccess,
+        isProviderCircuitOpen,
+        getCircuitBreakerSnapshot
+    } = await import('./threePillars.js');
 
+    const key = 'test-durability-provider:movie';
+    recordProviderFailure(key);
+    recordProviderFailure(key);
+    assert.equal(isProviderCircuitOpen(key), false);
+    recordProviderFailure(key);
+    assert.equal(isProviderCircuitOpen(key), true);
 
-test('decryptMeowTvPayload decodes native MeowTV { n, d } response locally', async () => {
-    const payload = {
-        n: '7c2e3e8c0763ebc8',
-        d: '550iP0oeLkLcOud6RjyDZL8FG5lb1syY/Y75xsMDz4rszHRxCxA2RIpxrTMHFpotsAMF3hGWnbLikqjT1FzZn6rdKmcSS2gQgmf9cQcd1DWxCV+SGMiM2b2HvZmCWo6YpN12OwtNYxOUNqskAQGyMetbRpxKj9bSypqrlZMOyMOtiHdmF09vF41v4wsBAKNivglVohCdgIz7l6mZxzjSmfLeOitWHGZ10AW0Fiw22TSgDxqLHJHetN61vK+0Dcmp/vw2NnYOCHnuJrcnJzaPe5kiMp0eoKi+wbC/zopd6KivzhcGZTwiFesy/RQCQa46hFolwD6tnIf6qY2+hlaG3LCdJjtFHT5RyH3/OxkE'
-    };
-    const decoded = await decryptMeowTvPayload(payload);
-    assert.equal(decoded?.language, 'English');
-    assert.match(String(decoded?.url), /^https:\/\/img1\.hscow\.com\//);
+    const snapOpen = getCircuitBreakerSnapshot();
+    assert.ok(snapOpen.open.includes(key));
+
+    recordProviderSuccess(key);
+    assert.equal(isProviderCircuitOpen(key), false);
+    const snapClosed = getCircuitBreakerSnapshot();
+    assert.ok(!snapClosed.open.includes(key));
 });
 
-test('inferUrlExpiryMs reads case-insensitive query params, JWT/JSON tokens and epoch paths', () => {
-    const futureSec = Math.floor(Date.now() / 1000) + 3600;
-    assert.equal(
-        inferUrlExpiryMs(`https://img1.hscow.com/a.m3u8?Expires=${futureSec}&Signature=x`),
-        futureSec * 1000
+test('raceWithTimeout resolves fast value and returns fallback on timeout without hanging', async () => {
+    const { raceWithTimeout, getUpstreamCacheStats } = await import('./utils/vidnestV2.js');
+    const fast = await raceWithTimeout(Promise.resolve('ok'), 5000, 'fallback');
+    assert.equal(fast, 'ok');
+
+    const slow = await raceWithTimeout(
+        new Promise<string>(() => {}),
+        30,
+        'fallback'
     );
-    const jsonPayload = Buffer.from(JSON.stringify({ expires: futureSec })).toString('base64url');
-    assert.equal(inferUrlExpiryMs(`https://erebus.cursed.st/a.m3u8?token=${jsonPayload}`), futureSec * 1000);
-    assert.equal(inferUrlExpiryMs(`https://x.example.com/a.m3u8?token=header.${jsonPayload}.sig`), futureSec * 1000);
-    assert.equal(
-        inferUrlExpiryMs(`https://srv.example.com/aes/0/hash/token/${futureSec}/video.mp4/index.m3u8`),
-        futureSec * 1000
-    );
-    assert.equal(inferUrlExpiryMs('https://cdn.example.com/plain.m3u8'), null);
-});
+    assert.equal(slow, 'fallback');
 
-test('registerDurableSource reuses a canonical id and updates rotated URLs in place', () => {
-    __resetDurableSourcesForTest();
-    const media = { type: 'movie' as const, tmdbId: '969681' };
-    const args = {
-        media,
-        providerId: 'cinecat-light-cinecatlight-4k',
-        providerName: 'CineCat (Light)',
-        server: 'CineCat (Light)',
-        headers: { Referer: 'https://cinejoy.pk/', Origin: 'https://cinejoy.pk' }
-    };
-    const firstId = registerDurableSource({ ...args, url: 'https://lightspeed.st/hls/OLD/3/master.m3u8' });
-    const secondId = registerDurableSource({ ...args, url: 'https://lightspeed.st/hls/NEW/3/master.m3u8' });
-    assert.equal(firstId, secondId);
-    const entry = getDurableEntry(firstId)!;
-    assert.equal(entry.url, 'https://lightspeed.st/hls/NEW/3/master.m3u8');
-    assert.equal(durableBaseUrl(entry.url), 'https://lightspeed.st/hls/NEW/3/');
-    assert.equal(
-        resolveDurableSubpath(entry.url, '720p/playlist.m3u8'),
-        'https://lightspeed.st/hls/NEW/3/720p/playlist.m3u8'
-    );
-});
-
-test('durable proxy refreshes expired tokens and recovers from upstream failures', async () => {
-    __resetDurableSourcesForTest();
-    let refreshes = 0;
-    setDurableMediaRefresher(async (media) => {
-        refreshes++;
-        registerDurableSource({
-            media: { type: media.type, tmdbId: media.tmdbId },
-            providerId: 'p1',
-            providerName: 'P1',
-            server: 'P1 (S)',
-            url: `https://cdn.example.com/fresh-${refreshes}.m3u8?Expires=${Math.floor(Date.now() / 1000) + 3600}`
-        });
-    });
-    const expired = `https://cdn.example.com/stale.m3u8?Expires=${Math.floor(Date.now() / 1000) - 30}`;
-    const id = registerDurableSource({
-        media: { type: 'movie', tmdbId: '101' },
-        providerId: 'p1',
-        server: 'P1 (S)',
-        url: expired
-    });
-    const target = await resolveDurableProxyTarget(id);
-    assert.equal(refreshes, 1);
-    assert.match(target.url, /fresh-1\.m3u8/);
-
-    __resetDurableSourcesForTest();
-    refreshes = 0;
-    setDurableMediaRefresher(async (media) => {
-        refreshes++;
-        registerDurableSource({
-            media: { type: media.type, tmdbId: media.tmdbId },
-            providerId: 'p2',
-            providerName: 'P2',
-            server: 'P2 (S)',
-            url: `https://cdn.example.com/recovered-${refreshes}.m3u8`
-        });
-    });
-    const id2 = registerDurableSource({
-        media: { type: 'movie', tmdbId: '102' },
-        providerId: 'p2',
-        server: 'P2 (S)',
-        url: 'https://cdn.example.com/stale-no-expiry.m3u8'
-    });
-    const initial = await resolveDurableProxyTarget(id2);
-    assert.equal(refreshes, 0);
-    const recovered = await forceRefreshDurableProxyTarget(id2, initial.url);
-    assert.equal(refreshes, 1);
-    assert.match(recovered.url, /recovered-1\.m3u8/);
-});
-
-test('formatAndNamespaceSources issues stable durable URLs across token rotations and preserves server counts', () => {
-    __resetDurableSourcesForTest();
-    const media = { type: 'movie' as const, tmdbId: '969681' };
-    const makeHscow = (expires: number) =>
-        `http://localhost:3000/v1/proxy?data=${encodeURIComponent(JSON.stringify({
-            url: `https://img1.hscow.com/hls_mps/abc/720/index.m3u8?Expires=${expires}&Signature=sig`,
-            headers: { Referer: 'https://embed.example.com/' }
-        }))}`;
-    const formatted = formatAndNamespaceSources([
-        {
-            url: makeHscow(1798386160),
-            server: 'Lyra',
-            quality: '1080p',
-            type: 'hls',
-            provider: { id: 'vidrock-lyra', name: 'VidRock (Lyra)' }
-        },
-        {
-            url: 'https://lightspeed.st/hls/UUID1/3/master.m3u8',
-            server: 'Light',
-            quality: '4K',
-            type: 'hls',
-            provider: { id: 'cinecat-light', name: 'CineCat (Light)' }
-        }
-    ], 'http://localhost:3000', { media });
-    assert.equal(formatted.length, 2);
-    assert.ok(formatted.every((s: any) => s.url.includes('/v1/proxy/video.mp4?sid=')));
-    const lightSid = new URL(formatted[1].url).searchParams.get('sid')!;
-    assert.ok(getDurableEntry(lightSid));
-    assert.equal(countUniqueUpstreamHosts(formatted), 2);
-
-    const rotated = formatAndNamespaceSources([
-        {
-            url: 'https://lightspeed.st/hls/UUID2/3/master.m3u8',
-            server: 'Light',
-            quality: '4K',
-            type: 'hls',
-            provider: { id: 'cinecat-light', name: 'CineCat (Light)' }
-        }
-    ], 'http://localhost:3000', { media });
-    const rotatedSid = new URL(rotated[0].url).searchParams.get('sid')!;
-    assert.equal(rotatedSid, lightSid);
-    assert.equal(getDurableEntry(lightSid)!.url, 'https://lightspeed.st/hls/UUID2/3/master.m3u8');
-
-    const idempotent = formatAndNamespaceSources(formatted, 'http://localhost:3000', { media });
-    assert.equal(idempotent[0].url, formatted[0].url);
-    assert.equal(idempotent[1].url, formatted[1].url);
-});
-
-test('mergeRefreshedSources keeps previously proven servers when a refresh omits them', () => {
-    const previous = [
-        { url: '/v1/proxy/video.mp4?sid=a', provider: { id: 'prov-a' }, server: 'ProvA (One)', quality: '1080p', type: 'hls' },
-        { url: '/v1/proxy/video.mp4?sid=b', provider: { id: 'prov-b' }, server: 'ProvB (Two)', quality: '720p', type: 'hls' }
-    ];
-    const fresh = [
-        { url: '/v1/proxy/video.mp4?sid=a', provider: { id: 'prov-a' }, server: 'ProvA (One)', quality: '1080p', type: 'hls' },
-        { url: '/v1/proxy/video.mp4?sid=c', provider: { id: 'prov-c' }, server: 'ProvC (Three)', quality: '1080p', type: 'hls' }
-    ];
-    const merged = mergeRefreshedSources(fresh, previous);
-    assert.equal(merged.length, 3);
-    assert.equal(merged.find((s: any) => s.provider.id === 'prov-a'), fresh[0]);
-    assert.ok(merged.some((s: any) => s.provider.id === 'prov-b'));
-    assert.ok(merged.some((s: any) => s.provider.id === 'prov-c'));
+    const stats = getUpstreamCacheStats();
+    assert.equal(typeof stats.upstream, 'number');
+    assert.equal(typeof stats.negative, 'number');
+    assert.equal(typeof stats.playable, 'number');
+    assert.equal(typeof stats.inFlight, 'number');
 });

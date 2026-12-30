@@ -19,7 +19,7 @@ export class VidSrcProvider extends BaseProvider {
     readonly id = 'vidsrc';
     readonly name = 'VidSrc';
     readonly enabled = true;
-    readonly BASE_URL = 'https://vidsrc.sh';
+    readonly BASE_URL = 'https://vidsrc.me';
     readonly HEADERS = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
         'Origin': 'https://vidnest.fun',

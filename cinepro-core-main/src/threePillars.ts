@@ -1,14 +1,5 @@
 import { OMSSErrors } from '@omss/framework';
 import crypto from 'node:crypto';
-import {
-    DurableMediaContext,
-    getDurableEntry,
-    registerDurableSource,
-    setDurableMediaRefresher
-} from './utils/durableSources.js';
-import {
-    invalidateResolverCachesForMedia
-} from './utils/vidnestV2.js';
 
 export enum ProviderTier {
     TIER_1_INSTANT = 1,  // Lightning direct scrapers (timeout 3500ms)
@@ -67,10 +58,6 @@ export function recordProviderSuccess(providerId: string) {
     }
 }
 
-export function resetAllCircuitBreakers() {
-    circuitBreakers.clear();
-}
-
 export function recordProviderFailure(providerId: string) {
     let status = circuitBreakers.get(providerId);
     if (!status) {
@@ -84,6 +71,22 @@ export function recordProviderFailure(providerId: string) {
             console.warn(`[ThreePillars] Circuit breaker OPEN for '${providerId}' (${status.consecutiveFailures} consecutive failures). Cooldown: 60s.`);
         }
     }
+}
+
+export function getCircuitBreakerSnapshot(): { total: number; open: string[] } {
+    const now = Date.now();
+    const open: string[] = [];
+    for (const [id, status] of circuitBreakers.entries()) {
+        if (status.isOpen) {
+            if (now - status.lastFailureTime > CIRCUIT_BREAKER_COOLDOWN_MS) {
+                status.isOpen = false;
+                status.consecutiveFailures = 0;
+            } else {
+                open.push(id);
+            }
+        }
+    }
+    return { total: circuitBreakers.size, open };
 }
 
 // ==========================================
@@ -117,33 +120,8 @@ export async function runWithConcurrencyLimit<T>(
 // ==========================================
 // PILLAR 3: Universal Namespacing, Deduplication & Sanitization
 // ==========================================
-export interface DurableFormatContext {
-    media?: DurableMediaContext;
-}
-
-function normalizeDurableMedia(media?: any): DurableMediaContext | undefined {
-    if (!media) return undefined;
-    const tmdbId = String(media.tmdbId || '').trim();
-    if (!/^\d+$/.test(tmdbId)) return undefined;
-    const type: 'movie' | 'tv' = media.type === 'tv' ? 'tv' : 'movie';
-    if (type === 'tv') {
-        return {
-            type,
-            tmdbId,
-            season: Number(media.season || media.s || 1) || 1,
-            episode: Number(media.episode || media.e || 1) || 1
-        };
-    }
-    return { type, tmdbId };
-}
-
-export function formatAndNamespaceSources(
-    sources: any[],
-    publicBaseUrl: string = 'http://localhost:3000',
-    context?: DurableFormatContext
-): any[] {
+export function formatAndNamespaceSources(sources: any[], publicBaseUrl: string = 'http://localhost:3000'): any[] {
     if (!Array.isArray(sources)) return [];
-    const durableMedia = normalizeDurableMedia(context?.media);
 
     const filtered = sources.filter((s: any) => {
         const rawUrl = (s.url || '').toLowerCase();
@@ -335,53 +313,10 @@ export function formatAndNamespaceSources(
         }
 
         if (src.url && src.url.includes('/v1/proxy')) {
-            let normalizedUrl = src.url.replace(/^https?:\/\/[^/]+(?=\/v1\/proxy)/, publicBaseUrl);
-            if (normalizedUrl.startsWith('/v1/proxy')) {
-                normalizedUrl = publicBaseUrl + normalizedUrl;
+            src.url = src.url.replace(/^https?:\/\/[^/]+(?=\/v1\/proxy)/, publicBaseUrl);
+            if (src.url.startsWith('/v1/proxy')) {
+                src.url = publicBaseUrl + src.url;
             }
-            if (durableMedia) {
-                try {
-                    const parsed = new URL(normalizedUrl, publicBaseUrl);
-                    const origin = `${parsed.protocol}//${parsed.host}`;
-                    const sid = parsed.searchParams.get('sid');
-                    const dataParam = parsed.searchParams.get('data');
-                    if (sid) {
-                        if (parsed.pathname === '/v1/proxy') {
-                            normalizedUrl = `${origin}/v1/proxy/video.mp4?sid=${encodeURIComponent(sid)}`;
-                        }
-                    } else if (dataParam) {
-                        let payload: any = null;
-                        try { payload = JSON.parse(dataParam); } catch {
-                            try { payload = JSON.parse(decodeURIComponent(dataParam)); } catch {}
-                        }
-                        if (payload?.url && typeof payload.url === 'string') {
-                            const durableId = registerDurableSource({
-                                media: durableMedia,
-                                providerId: src.provider?.id || src.provider?.name || src.server || 'unknown',
-                                providerName: src.provider?.name || src.provider || 'Unknown',
-                                server: src.server || 'Server',
-                                url: payload.url,
-                                headers: payload.headers || {}
-                            });
-                            normalizedUrl = `${origin}/v1/proxy/video.mp4?sid=${encodeURIComponent(durableId)}`;
-                        }
-                    }
-                } catch {}
-            }
-            src.url = normalizedUrl;
-        } else if (src.url && durableMedia && /^https?:\/\//i.test(src.url)) {
-            // Wrap direct stream URLs too so every returned server can transparently refresh when its upstream token expires.
-            try {
-                const durableId = registerDurableSource({
-                    media: durableMedia,
-                    providerId: src.provider?.id || src.provider?.name || src.server || 'unknown',
-                    providerName: src.provider?.name || src.provider || 'Unknown',
-                    server: src.server || 'Server',
-                    url: src.url,
-                    headers: {}
-                });
-                src.url = `${publicBaseUrl}/v1/proxy/video.mp4?sid=${encodeURIComponent(durableId)}`;
-            } catch {}
         }
     }
 
@@ -424,16 +359,10 @@ export function countUniqueUpstreamHosts(srcs: any[], publicBaseUrl: string = 'h
             let target = String(s?.url || '');
             if (target.includes('/v1/proxy')) {
                 const parsed = new URL(target, publicBaseUrl);
-                const sid = parsed.searchParams.get('sid');
-                if (sid) {
-                    const entry = getDurableEntry(sid);
-                    if (entry?.url) target = entry.url;
-                } else {
-                    const dataParam = parsed.searchParams.get('data');
-                    if (dataParam) {
-                        const decoded = JSON.parse(decodeURIComponent(dataParam));
-                        if (decoded?.url) target = decoded.url;
-                    }
+                const dataParam = parsed.searchParams.get('data');
+                if (dataParam) {
+                    const decoded = JSON.parse(decodeURIComponent(dataParam));
+                    if (decoded?.url) target = decoded.url;
                 }
             }
             const h = new URL(target).hostname.toLowerCase();
@@ -446,89 +375,10 @@ export function countUniqueUpstreamHosts(srcs: any[], publicBaseUrl: string = 'h
 export function isRichCachedResponse(cached: any, publicBaseUrl: string = 'http://localhost:3000'): boolean {
     if (!cached || !Array.isArray(cached.sources) || cached.sources.length === 0) return false;
     const hostCount = countUniqueUpstreamHosts(cached.sources, publicBaseUrl);
-    // A hydrated cache has finished the full provider sweep; trust it even for niche titles with fewer servers.
-    if (cached._hydrated === true && cached.sources.length >= 1) {
+    if (cached._hydrated === true && cached.sources.length >= 25 && hostCount >= 2) {
         return true;
     }
     return cached.sources.length >= 80 && hostCount >= 3;
-}
-
-export function sourceIdentityKey(src: any): string {
-    const provId = typeof src?.provider === 'object' ? (src.provider?.id || src.provider?.name || '') : (src?.provider || '');
-    return `${provId}|${src?.server || ''}|${src?.quality || ''}|${src?.type || ''}`;
-}
-
-export function mergeRefreshedSources(freshSources: any[], previousSources: any[]): any[] {
-    const merged = Array.isArray(previousSources) ? [...previousSources] : [];
-    const indexByIdentity = new Map<string, number>();
-    merged.forEach((src, idx) => {
-        const key = sourceIdentityKey(src);
-        if (!indexByIdentity.has(key)) indexByIdentity.set(key, idx);
-    });
-    for (const src of freshSources || []) {
-        const key = sourceIdentityKey(src);
-        const existingIndex = indexByIdentity.get(key);
-        if (existingIndex != null) {
-            merged[existingIndex] = src;
-        } else {
-            indexByIdentity.set(key, merged.length);
-            merged.push(src);
-        }
-    }
-    return merged;
-}
-
-// Last-known-good VOD responses keyed by cache key. Keeps server counts stable across
-// cache expiry / transient provider failures; every retained source is a durable sid URL
-// that can transparently refresh its upstream token on demand.
-interface LastKnownSnapshot {
-    sources: any[];
-    subtitles: any[];
-    updatedAt: number;
-}
-
-const lastKnownResponses = new Map<string, LastKnownSnapshot>();
-const LAST_KNOWN_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_LAST_KNOWN_RESPONSES = 2000;
-
-function saveLastKnownSources(cacheKey: string, response: any): void {
-    if (!cacheKey || !response || !Array.isArray(response.sources) || response.sources.length === 0) return;
-    const hasDurable = response.sources.some(
-        (s: any) => typeof s?.url === 'string' && s.url.includes('sid=')
-    );
-    if (!hasDurable) return;
-    lastKnownResponses.delete(cacheKey);
-    lastKnownResponses.set(cacheKey, {
-        sources: response.sources,
-        subtitles: Array.isArray(response.subtitles) ? response.subtitles : [],
-        updatedAt: Date.now()
-    });
-    while (lastKnownResponses.size > MAX_LAST_KNOWN_RESPONSES) {
-        const oldestKey = lastKnownResponses.keys().next().value;
-        if (!oldestKey) break;
-        lastKnownResponses.delete(oldestKey);
-    }
-}
-
-function getLastKnownSources(cacheKey: string): { sources: any[]; subtitles: any[] } | null {
-    const snapshot = lastKnownResponses.get(cacheKey);
-    if (!snapshot) return null;
-    if (Date.now() - snapshot.updatedAt > LAST_KNOWN_TTL_MS) {
-        lastKnownResponses.delete(cacheKey);
-        return null;
-    }
-    const sources = snapshot.sources.filter((s: any) => {
-        if (typeof s?.url !== 'string' || !s.url.includes('sid=')) return false;
-        try {
-            const parsed = new URL(s.url, 'http://localhost:3000');
-            const sid = parsed.searchParams.get('sid');
-            return Boolean(sid && getDurableEntry(sid));
-        } catch {
-            return false;
-        }
-    });
-    if (sources.length === 0) return null;
-    return { sources, subtitles: snapshot.subtitles };
 }
 
 // Single-flight in-progress requests
@@ -590,9 +440,10 @@ export function setupThreePillarArchitecture(server: any) {
         }
 
         const t0 = Date.now();
+        let timer: NodeJS.Timeout | undefined;
         try {
             const timeoutPromise = new Promise<any>((resolve) => {
-                setTimeout(() => {
+                timer = setTimeout(() => {
                     resolve({ sources: [], subtitles: [], diagnostics: [] });
                 }, timeoutMs);
             });
@@ -605,7 +456,7 @@ export function setupThreePillarArchitecture(server: any) {
                 if (res && Array.isArray(res.sources) && res.sources.length > 0) {
                     const publicBaseUrl = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3000';
                     sanitizeSharedResults([res]);
-                    res.sources = formatAndNamespaceSources(res.sources, publicBaseUrl, { media });
+                    res.sources = formatAndNamespaceSources(res.sources, publicBaseUrl);
                     if (res.sources.length > 0) {
                         recordProviderSuccess(breakerKey);
                         console.log(`[ThreePillars] Provider '${provider.name}' returned ${res.sources.length} server(s) in ${elapsed}ms`);
@@ -634,32 +485,19 @@ export function setupThreePillarArchitecture(server: any) {
             const elapsed = Date.now() - t0;
             console.warn(`[ThreePillars] Provider '${provider.name}' error in ${elapsed}ms: ${err?.message || 'Error'}`);
             return { sources: [], subtitles: [], diagnostics: [] };
+        } finally {
+            if (timer) clearTimeout(timer);
         }
     }
 
     // Core Progressive Engine
-    async function executeThreePillars(
-        type: 'movie' | 'tv',
-        id: string,
-        season?: number,
-        episode?: number,
-        options?: { forceRefresh?: boolean }
-    ) {
-        const cleanId = String(id || '').trim();
+    async function executeThreePillars(type: 'movie' | 'tv', id: string, season?: number, episode?: number) {
         const publicBaseUrl = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3000';
-        const forceRefresh = options?.forceRefresh === true;
         const cacheKey = type === 'movie' ? `movie:${id}` : `tv:${id}:s${season}:e${episode}`;
-
-        if (forceRefresh) {
-            // Expired durable upstream tokens need fresh resolver results and a chance for temporarily tripped providers.
-            invalidateResolverCachesForMedia({ tmdbId: cleanId, type });
-            resetAllCircuitBreakers();
-        }
 
         // 1. CACHE CHECK: Instant response if already cached with rich, diverse server set (< 5ms)
         const cached = await sourceService.cache.get(cacheKey);
-        if (!forceRefresh && isRichCachedResponse(cached, publicBaseUrl)) {
-            saveLastKnownSources(cacheKey, cached);
+        if (isRichCachedResponse(cached, publicBaseUrl)) {
             console.log(`[ThreePillars] Cache HIT for ${cacheKey} (${cached.sources.length} sources)`);
             return cached;
         }
@@ -669,11 +507,6 @@ export function setupThreePillarArchitecture(server: any) {
             console.log(`[ThreePillars] Joining in-flight scrape for ${cacheKey}`);
             return await inFlightRequests.get(cacheKey)!;
         }
-
-        const previousCached =
-            cached && Array.isArray(cached.sources) && cached.sources.length > 0
-                ? cached
-                : getLastKnownSources(cacheKey);
 
         let backgroundHarvesterActive = false;
 
@@ -800,7 +633,7 @@ export function setupThreePillarArchitecture(server: any) {
             const onProviderCompleted = async (completedResult: any) => {
                 if (!completedResult || !Array.isArray(completedResult.sources) || completedResult.sources.length === 0) return;
                 sanitizeSharedResults([completedResult]);
-                completedResult.sources = formatAndNamespaceSources(completedResult.sources, publicBaseUrl, { media });
+                completedResult.sources = formatAndNamespaceSources(completedResult.sources, publicBaseUrl);
                 if (completedResult.sources.length === 0) return;
 
                 if (!sharedResults.includes(completedResult)) {
@@ -839,13 +672,17 @@ export function setupThreePillarArchitecture(server: any) {
                 return tier === ProviderTier.TIER_1_INSTANT ? 8500 : 9000;
             };
 
-            // Wrap provider execution to push into shared pool immediately upon resolution
+            // Wrap provider execution to push into shared pool immediately upon resolution (once per provider)
             const makeTask = (provider: any, timeoutMs: number) => async () => {
+                let emitted = false;
                 const res = await scrapeProviderSafely(provider, type, media, timeoutMs, (completed) => {
-                    onProviderCompleted(completed);
+                    if (emitted) return;
+                    emitted = true;
+                    onProviderCompleted(completed).catch(() => {});
                 });
-                if (res && Array.isArray(res.sources) && res.sources.length > 0) {
-                    onProviderCompleted(res);
+                if (!emitted && res && Array.isArray(res.sources) && res.sources.length > 0) {
+                    emitted = true;
+                    onProviderCompleted(res).catch(() => {});
                 }
                 return res;
             };
@@ -881,12 +718,10 @@ export function setupThreePillarArchitecture(server: any) {
 
                         sanitizeSharedResults(sharedResults);
                         const fullResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
-                        fullResponse.sources = formatAndNamespaceSources(fullResponse.sources, publicBaseUrl, { media });
+                        fullResponse.sources = formatAndNamespaceSources(fullResponse.sources, publicBaseUrl);
 
                         const currentCached = (await sourceService.cache.get(cacheKey)) || seedResponse;
-                        const mergedSources = previousCached
-                            ? mergeRefreshedSources(fullResponse.sources, mergeSources(currentCached.sources || [], previousCached.sources || []))
-                            : mergeSources(currentCached.sources || [], fullResponse.sources);
+                        const mergedSources = mergeSources(currentCached.sources || [], fullResponse.sources);
                         const mergedSubs = mergeSubtitles(currentCached.subtitles || [], fullResponse.subtitles);
 
                         const enriched = {
@@ -898,7 +733,6 @@ export function setupThreePillarArchitecture(server: any) {
                         };
 
                         await sourceService.cache.set(cacheKey, enriched, sourceService.cacheTTL.sources);
-                        saveLastKnownSources(cacheKey, enriched);
                         console.log(`[ThreePillars] Background Harvester complete for ${cacheKey}! Cache hydrated from ${seedResponse.sources.length} to ${mergedSources.length} servers!`);
                     } catch (err: any) {
                         console.error(`[ThreePillars] Background Harvester error:`, err?.message);
@@ -914,28 +748,28 @@ export function setupThreePillarArchitecture(server: any) {
             };
 
             // Fast delivery trigger: wait up to 5500ms OR until both tiers finish
+            let fastTimer: NodeJS.Timeout | undefined;
             const fastDeliveryTimer = new Promise<void>((resolve) => {
-                setTimeout(() => {
+                fastTimer = setTimeout(() => {
                     resolve();
                 }, 5500);
             });
 
-            await Promise.race([bothTiersPromise, fastDeliveryTimer]);
+            try {
+                await Promise.race([bothTiersPromise, fastDeliveryTimer]);
+            } finally {
+                if (fastTimer) clearTimeout(fastTimer);
+            }
 
             // Check what we have collected so far
             sanitizeSharedResults(sharedResults);
             let initialResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
-            initialResponse.sources = formatAndNamespaceSources(initialResponse.sources, publicBaseUrl, { media });
-            if (previousCached) {
-                initialResponse.sources = mergeRefreshedSources(initialResponse.sources, previousCached.sources || []);
-                initialResponse.subtitles = mergeSubtitles(previousCached.subtitles || [], initialResponse.subtitles || []);
-            }
+            initialResponse.sources = formatAndNamespaceSources(initialResponse.sources, publicBaseUrl);
 
             const uniqueHostCount = countUniqueUpstreamHosts(initialResponse.sources, publicBaseUrl);
 
-            // Cut off early only when we ALREADY have a rich 90+ server set across >= 4 hosts (or everything already finished).
-            // Forced refreshes wait for the full sweep so every expired server gets its replacement token.
-            if (allTiersSettled || (!forceRefresh && initialResponse.sources.length >= 90 && uniqueHostCount >= 4)) {
+            // Cut off early only when we ALREADY have a rich 90+ server set across >= 4 hosts (or everything already finished)
+            if (allTiersSettled || (initialResponse.sources.length >= 90 && uniqueHostCount >= 4)) {
                 console.log(`[ThreePillars] FAST DELIVERY SUCCESS! Delivering ${initialResponse.sources.length} servers across ${uniqueHostCount} distinct hosts for ${cacheKey}`);
 
                 sourceService.storeResponseIdMapping(initialResponse.responseId, {
@@ -946,10 +780,8 @@ export function setupThreePillarArchitecture(server: any) {
                     episode,
                     createdAt: Date.now()
                 });
-                const markHydrated = allTiersSettled || previousCached?._hydrated === true;
-                const cachePayload = markHydrated ? { ...initialResponse, _hydrated: true } : initialResponse;
+                const cachePayload = allTiersSettled ? { ...initialResponse, _hydrated: true } : initialResponse;
                 await sourceService.cache.set(cacheKey, cachePayload, sourceService.cacheTTL.sources);
-                saveLastKnownSources(cacheKey, cachePayload);
 
                 if (!allTiersSettled) {
                     launchBackgroundHarvester(initialResponse);
@@ -960,18 +792,21 @@ export function setupThreePillarArchitecture(server: any) {
 
             // Fallback: Wait for Tier 1 and Tier 2 up to an extra 3.5s (total 9s ceiling) so slow multi-hop upstreams finish
             console.log(`[ThreePillars] Fast batch had ${initialResponse.sources.length} servers (${uniqueHostCount} hosts). Awaiting remaining Tier 1 & Tier 2 resolution (max 3.5s)...`);
-            await Promise.race([
-                bothTiersPromise,
-                new Promise<void>((resolve) => setTimeout(resolve, 3500))
-            ]);
+            let fallbackTimer: NodeJS.Timeout | undefined;
+            try {
+                await Promise.race([
+                    bothTiersPromise,
+                    new Promise<void>((resolve) => {
+                        fallbackTimer = setTimeout(resolve, 3500);
+                    })
+                ]);
+            } finally {
+                if (fallbackTimer) clearTimeout(fallbackTimer);
+            }
 
             sanitizeSharedResults(sharedResults);
             let finalResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
-            finalResponse.sources = formatAndNamespaceSources(finalResponse.sources, publicBaseUrl, { media });
-            if (previousCached) {
-                finalResponse.sources = mergeRefreshedSources(finalResponse.sources, previousCached.sources || []);
-                finalResponse.subtitles = mergeSubtitles(previousCached.subtitles || [], finalResponse.subtitles || []);
-            }
+            finalResponse.sources = formatAndNamespaceSources(finalResponse.sources, publicBaseUrl);
 
             if (finalResponse.sources.length === 0) {
                 console.warn(`[ThreePillars] Pass 1 returned 0 sources for ${cacheKey}; running targeted Tier-1 rescue sweep...`);
@@ -982,11 +817,7 @@ export function setupThreePillarArchitecture(server: any) {
                 await runWithConcurrencyLimit(rescueTasks, 6);
                 sanitizeSharedResults(sharedResults);
                 finalResponse = sourceService.buildResponse(sharedResults.filter(Boolean));
-                finalResponse.sources = formatAndNamespaceSources(finalResponse.sources, publicBaseUrl, { media });
-                if (previousCached) {
-                    finalResponse.sources = mergeRefreshedSources(finalResponse.sources, previousCached.sources || []);
-                    finalResponse.subtitles = mergeSubtitles(previousCached.subtitles || [], finalResponse.subtitles || []);
-                }
+                finalResponse.sources = formatAndNamespaceSources(finalResponse.sources, publicBaseUrl);
             }
 
             if (finalResponse.sources.length === 0) {
@@ -1001,10 +832,8 @@ export function setupThreePillarArchitecture(server: any) {
                 episode,
                 createdAt: Date.now()
             });
-            const markFinalHydrated = allTiersSettled || previousCached?._hydrated === true;
-            const finalCachePayload = markFinalHydrated ? { ...finalResponse, _hydrated: true } : finalResponse;
+            const finalCachePayload = allTiersSettled ? { ...finalResponse, _hydrated: true } : finalResponse;
             await sourceService.cache.set(cacheKey, finalCachePayload, sourceService.cacheTTL.sources);
-            saveLastKnownSources(cacheKey, finalCachePayload);
             if (!allTiersSettled) {
                 launchBackgroundHarvester(finalResponse);
             }
@@ -1026,10 +855,6 @@ export function setupThreePillarArchitecture(server: any) {
             }
         }
     }
-
-    setDurableMediaRefresher(async (mediaCtx) => {
-        await executeThreePillars(mediaCtx.type, mediaCtx.tmdbId, mediaCtx.season, mediaCtx.episode, { forceRefresh: true });
-    });
 
     // Override getMovieSources
     sourceService.getMovieSources = async function (tmdbId: string) {

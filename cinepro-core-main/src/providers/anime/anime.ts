@@ -23,7 +23,16 @@ interface AnimeMeta {
     romajiTitle?: string;
 }
 
+const MAX_ANIME_META_CACHE = 1000;
 const animeMetaCache = new Map<string, AnimeMeta>();
+
+function setAnimeMetaCache(key: string, val: AnimeMeta): void {
+    if (animeMetaCache.size >= MAX_ANIME_META_CACHE && !animeMetaCache.has(key)) {
+        const oldest = animeMetaCache.keys().next().value;
+        if (oldest !== undefined) animeMetaCache.delete(oldest);
+    }
+    animeMetaCache.set(key, val);
+}
 
 export class AnimeHubProvider extends BaseProvider {
     readonly id = 'animehub';
@@ -125,7 +134,7 @@ export class AnimeHubProvider extends BaseProvider {
         if (!isAnime) {
             const nonAnime: AnimeMeta = { isAnime: false, title };
             if (tmdbChecked) {
-                animeMetaCache.set(cacheKey, nonAnime);
+                setAnimeMetaCache(cacheKey, nonAnime);
             }
             return nonAnime;
         }
@@ -137,7 +146,7 @@ export class AnimeHubProvider extends BaseProvider {
             title: season > 1 ? `${title} Season ${season}` : title,
             romajiTitle
         };
-        animeMetaCache.set(cacheKey, meta);
+        setAnimeMetaCache(cacheKey, meta);
         return meta;
     }
 

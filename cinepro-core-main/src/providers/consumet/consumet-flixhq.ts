@@ -62,9 +62,9 @@ export class ConsumetFlixHQProvider extends BaseProvider {
                 this.id,
                 this.name,
                 (u, h) => this.createProxyUrl(u, h),
-                15000
+                4400
             )
-        ], 15500);
+        ], 4800);
     }
 
     async healthCheck(): Promise<boolean> {

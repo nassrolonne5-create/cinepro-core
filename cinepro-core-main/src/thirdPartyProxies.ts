@@ -49,6 +49,8 @@ export const knownThirdPartyProxies: Record<string, RegExp[]> = {
 
     'https://madplay.site': [/\/api\/[^/]+\/proxy\?url=(.+)$/],
 
+    'https://streams.smashystream.top': [/\/proxy\/m3u8\/(.+?)\/[^/]+$/],
+
     // stream.animeparadise.moe uses an encrypted token in ?url=... (not a nested HTTP URL)
     'https://stream.animeparadise.moe': [/^(https:\/\/stream\.animeparadise\.moe\/.+)$/],
 

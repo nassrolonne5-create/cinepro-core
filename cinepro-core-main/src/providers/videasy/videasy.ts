@@ -18,7 +18,7 @@ export class VideasyProvider extends BaseProvider {
     readonly id = 'videasy';
     readonly name = 'Videasy';
     readonly enabled = true;
-    readonly BASE_URL = 'https://player.videasy.org';
+    readonly BASE_URL = 'https://player.videasy.net';
     readonly HEADERS = {};
 
     readonly capabilities: ProviderCapabilities = {
